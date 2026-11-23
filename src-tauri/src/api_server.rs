@@ -10,6 +10,10 @@
 //   GET  /accounts             -> wajib token
 //   POST /accounts/{id}/open   -> wajib token + lisensi aktif
 //   POST /accounts/{id}/eval   -> wajib token + lisensi aktif (Tahap 2)
+//   POST /jobs                 -> wajib token + lisensi aktif (Tahap 3)
+//   GET  /jobs                 -> wajib token (Tahap 3)
+//   GET  /jobs/{id}            -> wajib token (Tahap 3)
+//   POST /jobs/{id}/cancel     -> wajib token + lisensi aktif (Tahap 3)
 //
 // Semua endpoint selain /health wajib header:
 //   Authorization: Bearer <token>
@@ -22,7 +26,10 @@ use std::time::Duration;
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager, Runtime};
 
+use base64::Engine as _;
+
 use crate::account_store;
+use crate::jobs;
 use crate::license_store;
 use crate::webview_manager;
 
@@ -224,6 +231,129 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
                 serde_json::json!({ "status": "evaluated", "account_id": account_id }),
             ),
             Err(error) => error_response(500, &error),
+        };
+    }
+
+    // ---- Tahap 3: antrian job ----
+
+    if method == tiny_http::Method::Post && path == "/jobs" {
+        // Cek lisensi yang sama persis dengan endpoint open/eval.
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return error_response(400, "invalid_json"),
+        };
+        let field = |key: &str| {
+            parsed
+                .get(key)
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let account_id = field("account_id");
+        let mode = field("mode");
+        let model = field("model");
+        let aspect_ratio = field("aspect_ratio");
+        let prompt = field("prompt");
+        if account_id.trim().is_empty() || mode.trim().is_empty() || prompt.trim().is_empty() {
+            return error_response(400, "job_invalid");
+        }
+        let accounts = match account_store::load_accounts_vec(app) {
+            Ok(accounts) => accounts,
+            Err(error) => return error_response(500, &error),
+        };
+        if !accounts.iter().any(|a| a.id == account_id) {
+            return error_response(404, "account_not_found");
+        }
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        if let Some(items) = parsed.get("files").and_then(|value| value.as_array()) {
+            for item in items {
+                let raw_name = item
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let safe_name = match std::path::Path::new(raw_name)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.is_empty())
+                {
+                    Some(name) => name.to_string(),
+                    None => return error_response(400, "job_invalid"),
+                };
+                let data_base64 = item
+                    .get("data_base64")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let bytes = match base64::engine::general_purpose::STANDARD.decode(data_base64) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return error_response(400, "invalid_base64"),
+                };
+                files.push((safe_name, bytes));
+            }
+        }
+        return match jobs::create_job(app, account_id, mode, model, aspect_ratio, prompt, files) {
+            Ok(job) => json_response(
+                201,
+                serde_json::json!({ "job_id": job.id, "status": "queued" }),
+            ),
+            Err(error) => error_response(500, &error),
+        };
+    }
+
+    if method == tiny_http::Method::Get && path == "/jobs" {
+        let summaries: Vec<serde_json::Value> = jobs::list_jobs(app)
+            .iter()
+            .map(|job| {
+                serde_json::json!({
+                    "id": job.id,
+                    "account_id": job.account_id,
+                    "mode": job.mode,
+                    "status": job.status,
+                    "stage": job.stage,
+                    "created_at": job.created_at,
+                })
+            })
+            .collect();
+        return json_response(200, serde_json::json!({ "jobs": summaries }));
+    }
+
+    if method == tiny_http::Method::Post
+        && path.starts_with("/jobs/")
+        && path.ends_with("/cancel")
+    {
+        let job_id = path
+            .trim_start_matches("/jobs/")
+            .trim_end_matches("/cancel")
+            .to_string();
+        if job_id.is_empty() || job_id.contains('/') {
+            return error_response(404, "job_not_found");
+        }
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        return match jobs::cancel_job(app, &job_id) {
+            Ok(job) => json_response(
+                200,
+                serde_json::json!({ "status": "cancelled", "job_id": job.id }),
+            ),
+            Err(error) if error == "job_not_found" => error_response(404, "job_not_found"),
+            Err(_) => error_response(409, "job_not_cancellable"),
+        };
+    }
+
+    if method == tiny_http::Method::Get && path.starts_with("/jobs/") {
+        let job_id = path.trim_start_matches("/jobs/").to_string();
+        if job_id.is_empty() || job_id.contains('/') {
+            return error_response(404, "job_not_found");
+        }
+        return match jobs::load_job(app, &job_id) {
+            Some(job) => match serde_json::to_value(&job) {
+                Ok(value) => json_response(200, value),
+                Err(error) => error_response(500, &error.to_string()),
+            },
+            None => error_response(404, "job_not_found"),
         };
     }
 
