@@ -21,7 +21,7 @@ type Account = {
 }
 // Ganti dengan link toko utama Anda (ini dipakai di halaman login awal)
 const LICENSE_PURCHASE_URL = "https://lynk.id/toko_anda" 
-const FLOW_TOOL_URL = "https://flow.google.com/shared/tool/b26be0cd-e266-49bf-9876-11a01c8194a2"
+const FLOW_TOOL_URL = "https://flow.google.com/shared/tool/eb8d7c8d-abe7-4819-a9ee-45f046f7d68d"
 
 const TELEGRAM_CHANNEL_URL = ""
 const APP_VERSION = packageJson.version
