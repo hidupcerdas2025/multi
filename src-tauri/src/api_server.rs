@@ -9,6 +9,7 @@
 //   GET  /health               -> tanpa token
 //   GET  /accounts             -> wajib token
 //   POST /accounts/{id}/open   -> wajib token + lisensi aktif
+//   POST /accounts/{id}/eval   -> wajib token + lisensi aktif (Tahap 2)
 //
 // Semua endpoint selain /health wajib header:
 //   Authorization: Bearer <token>
@@ -98,16 +99,35 @@ fn open_account_on_main_thread(
         .map_err(|_| "WebView operation timed out".to_string())?
 }
 
+/// Menjalankan eval JavaScript di WebView akun pada main thread
+/// (pola channel yang sama dengan open_account_on_main_thread).
+fn eval_on_main_thread(
+    app: &AppHandle,
+    account_id: String,
+    script: String,
+) -> Result<(), String> {
+    let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
+    let operation_app = app.clone();
+    app.run_on_main_thread(move || {
+        let result = webview_manager::eval_js(&operation_app, account_id, script);
+        let _ = sender.send(result);
+    })
+    .map_err(|e| e.to_string())?;
+    receiver
+        .recv_timeout(Duration::from_secs(30))
+        .map_err(|_| "WebView operation timed out".to_string())?
+}
+
 fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request) -> ApiResponse {
     let method = request.method().clone();
     let raw_url = request.url().to_string();
     let path = raw_url.split('?').next().unwrap_or("/").to_string();
 
-    // Body tidak dipakai di Tahap 1, tapi tetap dibaca sampai habis
-    // agar koneksi tidak menggantung.
+    // Body POST dibaca sampai habis agar koneksi tidak menggantung,
+    // dan disimpan karena endpoint eval (Tahap 2) membutuhkannya.
+    let mut body = String::new();
     if method == tiny_http::Method::Post {
-        let mut sink = String::new();
-        let _ = request.as_reader().read_to_string(&mut sink);
+        let _ = request.as_reader().read_to_string(&mut body);
     }
 
     // Satu-satunya endpoint tanpa token.
@@ -169,6 +189,39 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             Ok(()) => json_response(
                 200,
                 serde_json::json!({ "status": "opened", "account_id": account_id }),
+            ),
+            Err(error) => error_response(500, &error),
+        };
+    }
+
+    if method == tiny_http::Method::Post
+        && path.starts_with("/accounts/")
+        && path.ends_with("/eval")
+    {
+        let account_id = path
+            .trim_start_matches("/accounts/")
+            .trim_end_matches("/eval")
+            .to_string();
+        if account_id.is_empty() || account_id.contains('/') {
+            return error_response(404, "account_not_found");
+        }
+        // Cek lisensi yang sama persis dengan endpoint open.
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        // Body wajib JSON berisi field "script" (string, tidak kosong).
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return error_response(400, "invalid_json"),
+        };
+        let script = match parsed.get("script").and_then(|value| value.as_str()) {
+            Some(script) if !script.trim().is_empty() => script.to_string(),
+            _ => return error_response(400, "script_required"),
+        };
+        return match eval_on_main_thread(app, account_id.clone(), script) {
+            Ok(()) => json_response(
+                200,
+                serde_json::json!({ "status": "evaluated", "account_id": account_id }),
             ),
             Err(error) => error_response(500, &error),
         };
