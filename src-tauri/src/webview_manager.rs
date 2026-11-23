@@ -162,8 +162,30 @@ pub fn open<R: Runtime>(
     let parsed_url = WebviewUrl::External(
         url.parse().map_err(|_| "invalid URL")?,
     );
+    // Folder unduhan bersama untuk semua akun (Tahap 2): hasil download
+    // dari WebView (mis. video dari Flow) diarahkan ke AppLocalData/flow-downloads.
+    let download_dir = app
+        .path()
+        .resolve("flow-downloads", BaseDirectory::AppLocalData)
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(&download_dir);
     let builder = WebviewBuilder::new(requested_label, parsed_url)
         .data_directory(profile)
+        .on_download(move |_webview, event| {
+            match event {
+                tauri::webview::DownloadEvent::Requested { destination, .. } => {
+                    if let Some(file_name) = destination.file_name().map(|n| n.to_os_string()) {
+                        *destination = download_dir.join(file_name);
+                    }
+                    true
+                }
+                tauri::webview::DownloadEvent::Finished { path, success, .. } => {
+                    eprintln!("[akariumulti-download] finished success={success} path={path:?}");
+                    true
+                }
+                _ => true,
+            }
+        })
         .on_navigation(|url| url.scheme() == "https")
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
 
@@ -356,4 +378,21 @@ pub fn open_default_bounds<R: Runtime>(
         size.width as f64,
         size.height as f64,
     )
+}
+
+// ============================================================
+// API helpers (Tahap 2) — dipakai server API lokal.
+// ============================================================
+
+// FUNGSI UNTUK MENJALANKAN JAVASCRIPT DI HALAMAN WEBVIEW AKUN.
+// Eval di Tauri bersifat satu arah: skrip dijalankan, tapi nilai
+// baliknya tidak bisa dibaca. Error hanya bila WebView tidak ada
+// atau eval gagal dikirim.
+pub fn eval_js<R: Runtime>(app: &AppHandle<R>, account_id: String, script: String) -> Result<(), String> {
+    validate_account_id(&account_id)?;
+    if let Some(webview) = app.get_webview(&webview_label(&account_id)) {
+        webview.eval(&script).map_err(|e| e.to_string())
+    } else {
+        Err("webview tidak ditemukan".to_string())
+    }
 }
