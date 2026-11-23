@@ -331,7 +331,8 @@ pub fn navigate<R: Runtime>(
 
 pub fn active_account_id<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     let state = app.state::<WebviewManager>();
-    state.active_account_id.lock().ok()?.clone()
+    let current = state.active_account_id.lock().ok()?.clone();
+    current
 }
 
 pub fn open_default_bounds<R: Runtime>(
