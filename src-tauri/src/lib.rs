@@ -6,6 +6,7 @@ mod service_store;
 mod license_store;
 mod webview_manager;
 mod api_server;
+mod jobs;
 
 async fn run_on_ui_thread<F, T>(app: &tauri::AppHandle, operation: F) -> Result<T, String>
 where
@@ -159,6 +160,7 @@ pub fn run() {
         .manage(webview_manager::WebviewManager::default())
         .setup(|app| {
             api_server::start(app.handle().clone());
+            crate::jobs::start_worker(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
