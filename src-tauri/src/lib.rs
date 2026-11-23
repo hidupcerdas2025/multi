@@ -5,6 +5,7 @@ mod account_store;
 mod service_store;
 mod license_store;
 mod webview_manager;
+mod api_server;
 
 async fn run_on_ui_thread<F, T>(app: &tauri::AppHandle, operation: F) -> Result<T, String>
 where
@@ -156,6 +157,10 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(webview_manager::WebviewManager::default())
+        .setup(|app| {
+            api_server::start(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             expand_main_window,
             open_external_url,
