@@ -1,0 +1,362 @@
+// ============================================================
+// Antrian Job (Tahap 3) — AkariuMulti
+//
+// Job adalah satu perintah generate untuk Flow: {account_id,
+// mode, model, aspect_ratio, prompt, files}. Job disimpan
+// sebagai file JSON di AppLocalData/flow-jobs/<id>.json, dan
+// file inputnya di AppLocalData/flow-jobs/<id>/input/<nama>.
+//
+// Worker (start_worker) memproses job "queued" SATU PER SATU
+// secara sekuensial (WebView cuma bisa aktif satu akun):
+//   1. buka akun job di WebView (jalur main thread, cek lisensi)
+//   2. tunggu halaman Flow termuat
+//   3. suntik skrip: window.__akariuJob = <parameter job>,
+//      diikuti isi AppLocalData/flow_script.js bila ada.
+//
+// CATATAN TAHAP 4: skrip Flow beneran (upload -> prompt ->
+// generate -> download) tinggal ditulis sebagai flow_script.js
+// di AppLocalData yang membaca window.__akariuJob. Worker ini
+// TIDAK perlu berubah. Bila flow_script.js belum ada, worker
+// menyuntik banner bawaan "JOB <id> SIAP - <mode>" sebagai
+// bukti pipa job jalan.
+// ============================================================
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tauri::path::BaseDirectory;
+use tauri::{AppHandle, Manager, Runtime};
+
+use crate::account_store;
+use crate::license_store;
+use crate::webview_manager;
+
+const DEFAULT_ACCOUNT_URL: &str = "https://flow.google";
+
+/// Semua tulis file job melewati satu lock global ini agar
+/// thread API dan thread worker tidak saling menimpa file.
+static JOB_LOCK: Mutex<()> = Mutex::new(());
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub account_id: String,
+    /// "text_to_image" | "image_to_image" | "text_to_video" |
+    /// "frames_to_video" | "assets_to_video" (diterima apa adanya).
+    pub mode: String,
+    pub model: String,
+    pub aspect_ratio: String,
+    pub prompt: String,
+    /// Nama file input (isi file ada di flow-jobs/<id>/input/).
+    pub files: Vec<String>,
+    /// "queued" | "running" | "done" | "failed" | "cancelled"
+    pub status: String,
+    /// Keterangan tahap terakhir yang dicapai worker.
+    pub stage: String,
+    pub error: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+fn validate_job_id(job_id: &str) -> Result<(), String> {
+    if job_id.is_empty()
+        || job_id.len() > 128
+        || !job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("invalid job id".to_string());
+    }
+    Ok(())
+}
+
+pub fn jobs_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .resolve("flow-jobs", BaseDirectory::AppLocalData)
+        .map_err(|e| e.to_string())
+}
+
+fn job_file<R: Runtime>(app: &AppHandle<R>, job_id: &str) -> Result<PathBuf, String> {
+    validate_job_id(job_id)?;
+    Ok(jobs_dir(app)?.join(format!("{job_id}.json")))
+}
+
+/// Tulis file job TANPA lock — pemanggil wajib memegang JOB_LOCK.
+fn write_job_file<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<(), String> {
+    let file = job_file(app, &job.id)?;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let payload = serde_json::to_vec_pretty(job).map_err(|e| e.to_string())?;
+    std::fs::write(&file, payload).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn save_job<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<(), String> {
+    let _guard = JOB_LOCK
+        .lock()
+        .map_err(|_| "job state unavailable".to_string())?;
+    write_job_file(app, job)
+}
+
+pub fn load_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<Job> {
+    let file = job_file(app, id).ok()?;
+    let content = std::fs::read_to_string(&file).ok()?;
+    serde_json::from_str::<Job>(&content).ok()
+}
+
+/// Semua job, urut created_at naik (paling tua dulu).
+pub fn list_jobs<R: Runtime>(app: &AppHandle<R>) -> Vec<Job> {
+    let dir = match jobs_dir(app) {
+        Ok(dir) => dir,
+        Err(_) => return Vec::new(),
+    };
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return Vec::new(),
+    };
+    let mut jobs: Vec<Job> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .map(|ext| ext == "json")
+                .unwrap_or(false)
+        })
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|content| serde_json::from_str::<Job>(&content).ok())
+        .collect();
+    jobs.sort_by_key(|job| job.created_at);
+    jobs
+}
+
+pub fn create_job<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: String,
+    mode: String,
+    model: String,
+    aspect_ratio: String,
+    prompt: String,
+    files: Vec<(String, Vec<u8>)>,
+) -> Result<Job, String> {
+    let _guard = JOB_LOCK
+        .lock()
+        .map_err(|_| "job state unavailable".to_string())?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let dir = jobs_dir(app)?;
+    let input_dir = dir.join(&id).join("input");
+    let mut names: Vec<String> = Vec::new();
+    if !files.is_empty() {
+        std::fs::create_dir_all(&input_dir).map_err(|e| e.to_string())?;
+        for (name, bytes) in &files {
+            // Sanitasi nama file: hanya komponen nama terakhir.
+            let safe_name = std::path::Path::new(name)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .ok_or_else(|| "invalid file name".to_string())?;
+            std::fs::write(input_dir.join(safe_name), bytes).map_err(|e| e.to_string())?;
+            names.push(safe_name.to_string());
+        }
+    }
+    let timestamp = now_unix();
+    let job = Job {
+        id,
+        account_id,
+        mode,
+        model,
+        aspect_ratio,
+        prompt,
+        files: names,
+        status: "queued".to_string(),
+        stage: "queued".to_string(),
+        error: None,
+        created_at: timestamp,
+        updated_at: timestamp,
+    };
+    write_job_file(app, &job)?;
+    Ok(job)
+}
+
+/// Hanya job "queued" yang bisa dibatalkan. Job tidak ditemukan
+/// -> Err("job_not_found"); status lain -> Err("job_not_cancellable").
+pub fn cancel_job<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<Job, String> {
+    let _guard = JOB_LOCK
+        .lock()
+        .map_err(|_| "job state unavailable".to_string())?;
+    let mut job = load_job(app, id).ok_or_else(|| "job_not_found".to_string())?;
+    if job.status != "queued" {
+        return Err("job_not_cancellable".to_string());
+    }
+    job.status = "cancelled".to_string();
+    job.stage = "cancelled".to_string();
+    job.updated_at = now_unix();
+    write_job_file(app, &job)?;
+    Ok(job)
+}
+
+// ============================================================
+// Worker
+// ============================================================
+
+fn is_licensed(app: &AppHandle) -> bool {
+    license_store::get_license_state(app.clone())
+        .unwrap_or(None)
+        .is_some()
+}
+
+/// Buka akun job di WebView lewat main thread — pola channel yang
+/// sama persis dengan open_account_on_main_thread di api_server.rs
+/// (cek lisensi + verifikasi akun ada dulu).
+fn open_account_on_main_thread(app: &AppHandle, account_id: &str) -> Result<(), String> {
+    if !is_licensed(app) {
+        return Err("license_inactive".to_string());
+    }
+    let accounts = account_store::load_accounts_vec(app)?;
+    let account = accounts
+        .iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| "account_not_found".to_string())?;
+    let url = account
+        .url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_ACCOUNT_URL.to_string());
+    let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
+    let operation_app = app.clone();
+    let account_id_owned = account_id.to_string();
+    app.run_on_main_thread(move || {
+        let result = webview_manager::open_default_bounds(&operation_app, account_id_owned, url);
+        let _ = sender.send(result);
+    })
+    .map_err(|e| e.to_string())?;
+    receiver
+        .recv_timeout(Duration::from_secs(30))
+        .map_err(|_| "WebView operation timed out".to_string())?
+}
+
+/// Eval skrip di WebView akun lewat main thread (pola channel sama).
+fn eval_on_main_thread(app: &AppHandle, account_id: String, script: String) -> Result<(), String> {
+    let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
+    let operation_app = app.clone();
+    app.run_on_main_thread(move || {
+        let result = webview_manager::eval_js(&operation_app, account_id, script);
+        let _ = sender.send(result);
+    })
+    .map_err(|e| e.to_string())?;
+    receiver
+        .recv_timeout(Duration::from_secs(30))
+        .map_err(|_| "WebView operation timed out".to_string())?
+}
+
+/// Susun skrip injeksi job: parameter job sebagai window.__akariuJob
+/// (files berisi PATH ABSOLUT file input), lalu isi flow_script.js
+/// dari AppLocalData bila ada; bila tidak ada, banner bawaan.
+fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String, String> {
+    let input_dir = jobs_dir(app)?.join(&job.id).join("input");
+    let absolute_files: Vec<String> = job
+        .files
+        .iter()
+        .map(|name| input_dir.join(name).to_string_lossy().to_string())
+        .collect();
+    let params = serde_json::json!({
+        "id": job.id,
+        "account_id": job.account_id,
+        "mode": job.mode,
+        "model": job.model,
+        "aspect_ratio": job.aspect_ratio,
+        "prompt": job.prompt,
+        "files": absolute_files,
+    });
+    let mut script = format!("window.__akariuJob = {params};\n");
+    let flow_script_path = app
+        .path()
+        .resolve("flow_script.js", BaseDirectory::AppLocalData)
+        .map_err(|e| e.to_string())?;
+    match std::fs::read_to_string(&flow_script_path) {
+        Ok(content) => script.push_str(&content),
+        Err(_) => {
+            let short_id: String = job.id.chars().take(8).collect();
+            let label = format!("JOB {short_id} SIAP - {}", job.mode);
+            let label_json =
+                serde_json::to_string(&label).map_err(|e| e.to_string())?;
+            script.push_str(&format!(
+                "var d=document.createElement('div');d.textContent={label_json};d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:999999;background:red;color:white;font-size:32px;text-align:center;padding:16px';document.body.appendChild(d);"
+            ));
+        }
+    }
+    Ok(script)
+}
+
+fn mark<R: Runtime>(app: &AppHandle<R>, job: &mut Job, status: &str, stage: &str, error: Option<String>) {
+    job.status = status.to_string();
+    job.stage = stage.to_string();
+    job.error = error;
+    job.updated_at = now_unix();
+    let _ = save_job(app, job);
+}
+
+fn process_job(app: &AppHandle, job: &mut Job) {
+    // Tahap 1: buka akun job.
+    mark(app, job, "running", "opening_account", None);
+    if let Err(error) = open_account_on_main_thread(app, &job.account_id) {
+        mark(app, job, "failed", "opening_account", Some(error));
+        return;
+    }
+    // Beri waktu halaman Flow termuat sebelum skrip disuntik.
+    std::thread::sleep(Duration::from_secs(3));
+    // Tahap 2: suntik skrip job.
+    job.stage = "injecting_script".to_string();
+    job.updated_at = now_unix();
+    let _ = save_job(app, job);
+    let script = match build_job_script(app, job) {
+        Ok(script) => script,
+        Err(error) => {
+            mark(app, job, "failed", "injecting_script", Some(error));
+            return;
+        }
+    };
+    match eval_on_main_thread(app, job.account_id.clone(), script) {
+        Ok(()) => mark(app, job, "done", "script_injected", None),
+        Err(error) => mark(app, job, "failed", "injecting_script", Some(error)),
+    }
+}
+
+/// Titik masuk: dipanggil sekali dari .setup() di lib.rs.
+pub fn start_worker(app: AppHandle) {
+    std::thread::spawn(move || {
+        // Job yang tertinggal "running" saat aplikasi mati/restart
+        // tidak akan pernah selesai -> tandai gagal.
+        for mut job in list_jobs(&app) {
+            if job.status == "running" {
+                mark(
+                    &app,
+                    &mut job,
+                    "failed",
+                    "interrupted",
+                    Some("interrupted_by_restart".to_string()),
+                );
+            }
+        }
+        eprintln!("[akariumulti-jobs] worker started");
+        loop {
+            let next = list_jobs(&app)
+                .into_iter()
+                .find(|job| job.status == "queued");
+            match next {
+                Some(mut job) => process_job(&app, &mut job),
+                None => std::thread::sleep(Duration::from_secs(1)),
+            }
+        }
+    });
+}
