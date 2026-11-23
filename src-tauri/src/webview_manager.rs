@@ -323,3 +323,36 @@ pub fn navigate<R: Runtime>(
     }
     Ok(())
 }
+
+// ============================================================
+// API helpers (Tahap 1) — dipakai server API lokal.
+// Fungsi lama di atas tidak diubah sama sekali.
+// ============================================================
+
+pub fn active_account_id<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let state = app.state::<WebviewManager>();
+    state.active_account_id.lock().ok()?.clone()
+}
+
+pub fn open_default_bounds<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: String,
+    url: String,
+) -> Result<(), String> {
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    if size.width == 0 || size.height == 0 {
+        return Err("main window has zero size".to_string());
+    }
+    open(
+        app,
+        account_id,
+        url,
+        0.0,
+        0.0,
+        size.width as f64,
+        size.height as f64,
+    )
+}
