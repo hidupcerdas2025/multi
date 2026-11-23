@@ -15,7 +15,6 @@
 // Token dibuat sekali dan disimpan di AppLocalData/api-token.txt
 // ============================================================
 
-use std::io::Read;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -75,7 +74,7 @@ fn is_licensed(app: &AppHandle) -> bool {
 fn is_authorized(request: &tiny_http::Request, token: &str) -> bool {
     let expected = format!("Bearer {token}");
     request.headers().iter().any(|header| {
-        header.field.as_str().eq_ignore_ascii_case("Authorization")
+        header.field.as_str().as_bytes().eq_ignore_ascii_case(b"Authorization")
             && header.value.as_str() == expected
     })
 }
