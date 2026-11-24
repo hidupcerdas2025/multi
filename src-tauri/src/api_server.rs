@@ -66,7 +66,8 @@ fn json_response(status: u16, body: serde_json::Value) -> ApiResponse {
 
 /// Jawaban untuk preflight CORS (OPTIONS) dari fetch halaman web.
 fn cors_preflight_response() -> ApiResponse {
-    let mut response = tiny_http::Response::empty(204);
+    let mut response =
+        tiny_http::Response::from_data(Vec::<u8>::new()).with_status_code(204);
     for (name, value) in [
         ("Access-Control-Allow-Origin", "*"),
         ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),

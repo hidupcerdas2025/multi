@@ -452,7 +452,7 @@ pub fn trusted_click<R: Runtime>(
                         Box::new(|_error_code, _result| Ok(())),
                     );
                     unsafe {
-                        core.CallDevToolsProtocolMethodAsync(
+                        core.CallDevToolsProtocolMethod(
                             "Input.dispatchMouseEvent",
                             &params,
                             &handler,
