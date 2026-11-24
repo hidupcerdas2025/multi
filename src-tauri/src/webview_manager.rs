@@ -365,19 +365,38 @@ pub fn open_default_bounds<R: Runtime>(
     let window = app
         .get_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
-    let size = window.inner_size().map_err(|e| e.to_string())?;
-    if size.width == 0 || size.height == 0 {
+    // open() menerima piksel LOGIS (dipakai sebagai LogicalPosition /
+    // LogicalSize), sedangkan inner_size() adalah piksel FISIK —
+    // konversi dulu memakai scale factor jendela.
+    let scale_factor = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window
+        .inner_size()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale_factor);
+    if size.width == 0.0 || size.height == 0.0 {
         return Err("main window has zero size".to_string());
     }
-    open(
-        app,
-        account_id,
-        url,
-        0.0,
-        0.0,
-        size.width as f64,
-        size.height as f64,
-    )
+    // Tiru bounds versi GUI: frontend (FlowShell di src/App.tsx)
+    // mengirim getBoundingClientRect() elemen .webview-host. Dari
+    // layout CSS (src/styles/global.css) pada keadaan normal
+    // (bukan full view, jendela > 800px):
+    //   x      = padding kiri .app 20 + lebar aside 240 + gap 20 = 280
+    //   y      = padding atas .app 20 + tinggi .flow-bar 68      = 88
+    //   width  = lebar jendela - x - padding kanan .app 20
+    //   height = 100vh - 108 (.webview-host), min 300
+    // Pada jendela <= 800px sidebar menyusut (aside 60, padding
+    // .app 10): x = 90, y = 78, width = lebar - 100; rumus tinggi
+    // .webview-host tidak berubah.
+    let (x, y, width) = if size.width > 800.0 {
+        (280.0, 88.0, size.width - 300.0)
+    } else {
+        (90.0, 78.0, size.width - 100.0)
+    };
+    let height = (size.height - 108.0).max(300.0);
+    if width <= 0.0 {
+        return Err("main window too small for default WebView bounds".to_string());
+    }
+    open(app, account_id, url, x, y, width, height)
 }
 
 // ============================================================
