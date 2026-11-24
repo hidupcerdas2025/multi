@@ -440,21 +440,33 @@ pub fn trusted_click<R: Runtime>(
             let result = (|| -> Result<(), String> {
                 use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
                 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
+                use windows_core::PCWSTR;
                 let core: ICoreWebView2 = pw
                     .controller()
                     .CoreWebView2()
                     .map_err(|e| e.to_string())?;
+                // Binding webview2-com 0.38 minta PCWSTR mentah, bukan &str:
+                // buat string UTF-16 berakhiran nol dan jaga tetap hidup
+                // selama pemanggilan.
+                let method_wide: Vec<u16> = "Input.dispatchMouseEvent"
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
                 for etype in ["mousePressed", "mouseReleased"] {
                     let params = format!(
                         "{{\"type\":\"{etype}\",\"x\":{x},\"y\":{y},\"button\":\"left\",\"clickCount\":1}}"
                     );
+                    let params_wide: Vec<u16> = params
+                        .encode_utf16()
+                        .chain(std::iter::once(0))
+                        .collect();
                     let handler = CallDevToolsProtocolMethodCompletedHandler::create(
                         Box::new(|_error_code, _result| Ok(())),
                     );
                     unsafe {
                         core.CallDevToolsProtocolMethod(
-                            "Input.dispatchMouseEvent",
-                            &params,
+                            PCWSTR::from_raw(method_wide.as_ptr()),
+                            PCWSTR::from_raw(params_wide.as_ptr()),
                             &handler,
                         )
                     }
