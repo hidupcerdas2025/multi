@@ -32,4 +32,4 @@ tauri-plugin-updater = "2"
 # Untuk klik terpercaya lewat protokol DevTools WebView2 (CDP).
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"
-windows-core = "0.62"
+windows-core = "0.61"
