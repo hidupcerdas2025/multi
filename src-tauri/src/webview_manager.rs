@@ -441,9 +441,7 @@ pub fn trusted_click<R: Runtime>(
                 use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
                 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
                 use windows_core::PCWSTR;
-                let core: ICoreWebView2 = pw
-                    .controller()
-                    .CoreWebView2()
+                let core: ICoreWebView2 = unsafe { pw.controller().CoreWebView2() }
                     .map_err(|e| e.to_string())?;
                 // Binding webview2-com 0.38 minta PCWSTR mentah, bukan &str:
                 // buat string UTF-16 berakhiran nol dan jaga tetap hidup
