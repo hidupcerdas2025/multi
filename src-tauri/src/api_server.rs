@@ -10,6 +10,7 @@
 //   GET  /accounts             -> wajib token
 //   POST /accounts/{id}/open   -> wajib token + lisensi aktif
 //   POST /accounts/{id}/eval   -> wajib token + lisensi aktif (Tahap 2)
+//   POST /accounts/{id}/click  -> wajib token + lisensi aktif (klik terpercaya via CDP)
 //   POST /jobs                 -> wajib token + lisensi aktif (Tahap 3)
 //   GET  /jobs                 -> wajib token (Tahap 3)
 //   GET  /jobs/{id}            -> wajib token (Tahap 3)
@@ -43,9 +44,43 @@ fn json_response(status: u16, body: serde_json::Value) -> ApiResponse {
     let payload = body.to_string().into_bytes();
     let header = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
         .expect("static header must be valid");
+    // CORS: flow_script.js berjalan di origin https://flow.google.com dan
+    // perlu memanggil API ini (endpoint klik terpercaya). Tanpa header ini
+    // browser memblokir fetch dari halaman.
+    let cors_origin = tiny_http::Header::from_bytes(
+        &b"Access-Control-Allow-Origin"[..],
+        &b"*"[..],
+    )
+    .expect("static header must be valid");
+    let cors_headers = tiny_http::Header::from_bytes(
+        &b"Access-Control-Allow-Headers"[..],
+        &b"Authorization, Content-Type"[..],
+    )
+    .expect("static header must be valid");
     tiny_http::Response::from_data(payload)
         .with_status_code(status)
         .with_header(header)
+        .with_header(cors_origin)
+        .with_header(cors_headers)
+}
+
+/// Jawaban untuk preflight CORS (OPTIONS) dari fetch halaman web.
+fn cors_preflight_response() -> ApiResponse {
+    let mut response = tiny_http::Response::empty(204);
+    for (name, value) in [
+        ("Access-Control-Allow-Origin", "*"),
+        ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+        ("Access-Control-Allow-Headers", "Authorization, Content-Type"),
+        ("Access-Control-Allow-Private-Network", "true"),
+        ("Access-Control-Max-Age", "600"),
+    ] {
+        if let Ok(header) =
+            tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes())
+        {
+            response.add_header(header);
+        }
+    }
+    response
 }
 
 fn error_response(status: u16, error: &str) -> ApiResponse {
@@ -71,6 +106,23 @@ fn load_or_create_token<R: Runtime>(app: &AppHandle<R>) -> Result<String, String
     }
     std::fs::write(&file, &token).map_err(|e| e.to_string())?;
     Ok(token)
+}
+
+/// Baca token API yang sudah ada (tanpa membuat baru). Dipakai jobs.rs
+/// untuk menyisipkan token ke window.__akariuJob, agar flow_script.js
+/// di dalam halaman bisa memanggil endpoint klik terpercaya.
+pub fn read_token<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let file = app
+        .path()
+        .resolve("api-token.txt", BaseDirectory::AppLocalData)
+        .ok()?;
+    let text = std::fs::read_to_string(&file).ok()?;
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
 }
 
 fn is_licensed(app: &AppHandle) -> bool {
@@ -125,10 +177,35 @@ fn eval_on_main_thread(
         .map_err(|_| "WebView operation timed out".to_string())?
 }
 
+/// Menjalankan klik terpercaya (CDP) di WebView akun pada main thread.
+fn click_on_main_thread(
+    app: &AppHandle,
+    account_id: String,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
+    let operation_app = app.clone();
+    app.run_on_main_thread(move || {
+        let result = webview_manager::trusted_click(&operation_app, account_id, x, y);
+        let _ = sender.send(result);
+    })
+    .map_err(|e| e.to_string())?;
+    receiver
+        .recv_timeout(Duration::from_secs(30))
+        .map_err(|_| "WebView operation timed out".to_string())?
+}
+
 fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request) -> ApiResponse {
     let method = request.method().clone();
     let raw_url = request.url().to_string();
     let path = raw_url.split('?').next().unwrap_or("/").to_string();
+
+    // Preflight CORS dari fetch halaman web — tanpa token (browser tidak
+    // mengirim Authorization pada preflight).
+    if method == tiny_http::Method::Options {
+        return cors_preflight_response();
+    }
 
     // Body POST dibaca sampai habis agar koneksi tidak menggantung,
     // dan disimpan karena endpoint eval (Tahap 2) membutuhkannya.
@@ -234,6 +311,41 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         };
     }
 
+    if method == tiny_http::Method::Post
+        && path.starts_with("/accounts/")
+        && path.ends_with("/click")
+    {
+        let account_id = path
+            .trim_start_matches("/accounts/")
+            .trim_end_matches("/click")
+            .to_string();
+        if account_id.is_empty() || account_id.contains('/') {
+            return error_response(404, "account_not_found");
+        }
+        // Cek lisensi yang sama persis dengan endpoint open/eval.
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        // Body wajib JSON berisi x dan y (angka, piksel CSS viewport).
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return error_response(400, "invalid_json"),
+        };
+        let x = parsed.get("x").and_then(|value| value.as_f64());
+        let y = parsed.get("y").and_then(|value| value.as_f64());
+        let (x, y) = match (x, y) {
+            (Some(x), Some(y)) => (x, y),
+            _ => return error_response(400, "click_invalid"),
+        };
+        return match click_on_main_thread(app, account_id.clone(), x, y) {
+            Ok(()) => json_response(
+                200,
+                serde_json::json!({ "status": "clicked", "account_id": account_id }),
+            ),
+            Err(error) => error_response(500, &error),
+        };
+    }
+
     // ---- Tahap 3: antrian job ----
 
     if method == tiny_http::Method::Post && path == "/jobs" {
@@ -257,6 +369,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         let model = field("model");
         let aspect_ratio = field("aspect_ratio");
         let prompt = field("prompt");
+        let download_resolution = field("download_resolution");
         if account_id.trim().is_empty() || mode.trim().is_empty() || prompt.trim().is_empty() {
             return error_response(400, "job_invalid");
         }
@@ -293,7 +406,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
                 files.push((safe_name, bytes));
             }
         }
-        return match jobs::create_job(app, account_id, mode, model, aspect_ratio, prompt, files) {
+        return match jobs::create_job(app, account_id, mode, model, aspect_ratio, prompt, download_resolution, files) {
             Ok(job) => json_response(
                 201,
                 serde_json::json!({ "job_id": job.id, "status": "queued" }),

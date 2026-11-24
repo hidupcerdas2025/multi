@@ -415,3 +415,67 @@ pub fn eval_js<R: Runtime>(app: &AppHandle<R>, account_id: String, script: Strin
         Err("webview tidak ditemukan".to_string())
     }
 }
+
+// FUNGSI KLIK TERPERCAYA — mengirim klik mouse lewat protokol
+// DevTools WebView2 (CDP Input.dispatchMouseEvent). Klik lewat CDP
+// dianggap halaman sebagai klik asli (isTrusted=true), berbeda
+// dengan el.click() dari JavaScript yang sintetis dan ditolak
+// sebagian tombol Flow (terbukti: tombol generate mode Gambar).
+// Koordinat = piksel CSS relatif terhadap viewport halaman
+// (samakan dengan getBoundingClientRect di halaman).
+#[cfg(windows)]
+pub fn trusted_click<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: String,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    validate_account_id(&account_id)?;
+    let webview = app
+        .get_webview(&webview_label(&account_id))
+        .ok_or_else(|| "webview tidak ditemukan".to_string())?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    webview
+        .with_webview(move |pw| {
+            let result = (|| -> Result<(), String> {
+                use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
+                let core: ICoreWebView2 = pw
+                    .controller()
+                    .CoreWebView2()
+                    .map_err(|e| e.to_string())?;
+                for etype in ["mousePressed", "mouseReleased"] {
+                    let params = format!(
+                        "{{\"type\":\"{etype}\",\"x\":{x},\"y\":{y},\"button\":\"left\",\"clickCount\":1}}"
+                    );
+                    let handler = CallDevToolsProtocolMethodCompletedHandler::create(
+                        Box::new(|_error_code, _result| Ok(())),
+                    );
+                    unsafe {
+                        core.CallDevToolsProtocolMethodAsync(
+                            "Input.dispatchMouseEvent",
+                            &params,
+                            &handler,
+                        )
+                    }
+                    .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })();
+            let _ = sender.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| "trusted click timed out".to_string())?
+}
+
+#[cfg(not(windows))]
+pub fn trusted_click<R: Runtime>(
+    _app: &AppHandle<R>,
+    _account_id: String,
+    _x: f64,
+    _y: f64,
+) -> Result<(), String> {
+    Err("trusted_click hanya tersedia di Windows".to_string())
+}

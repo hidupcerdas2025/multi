@@ -57,6 +57,11 @@ pub struct Job {
     pub model: String,
     pub aspect_ratio: String,
     pub prompt: String,
+    /// Pilihan submenu Download yang diunduh skrip ("Ukuran asli" |
+    /// "720p Resolusi ditingkatkan" | "270p GIF Animasi").
+    /// #[serde(default)] agar file job lama (tanpa field ini) tetap bisa di-load.
+    #[serde(default)]
+    pub download_resolution: String,
     /// Nama file input (isi file ada di flow-jobs/<id>/input/).
     pub files: Vec<String>,
     /// "queued" | "running" | "done" | "failed" | "cancelled"
@@ -148,6 +153,7 @@ pub fn create_job<R: Runtime>(
     model: String,
     aspect_ratio: String,
     prompt: String,
+    download_resolution: String,
     files: Vec<(String, Vec<u8>)>,
 ) -> Result<Job, String> {
     let _guard = JOB_LOCK
@@ -178,6 +184,7 @@ pub fn create_job<R: Runtime>(
         model,
         aspect_ratio,
         prompt,
+        download_resolution,
         files: names,
         status: "queued".to_string(),
         stage: "queued".to_string(),
@@ -289,8 +296,13 @@ fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String,
         "model": job.model,
         "aspect_ratio": job.aspect_ratio,
         "prompt": job.prompt,
+        "download_resolution": job.download_resolution,
         "files": absolute_files,
         "files_data": files_data,
+        // Agar flow_script.js bisa memanggil endpoint klik terpercaya
+        // (tombol generate Flow menolak klik JavaScript sintetis).
+        "api_base": "http://127.0.0.1:8765",
+        "api_token": crate::api_server::read_token(app).unwrap_or_default(),
     });
     let mut script = format!("window.__akariuJob = {params};\n");
     let flow_script_path = app
