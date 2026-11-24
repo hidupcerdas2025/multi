@@ -62,6 +62,15 @@ pub struct Job {
     /// #[serde(default)] agar file job lama (tanpa field ini) tetap bisa di-load.
     #[serde(default)]
     pub download_resolution: String,
+    /// Resolusi generate video ("360p" | "720p"); kosong = ikuti panel.
+    #[serde(default)]
+    pub resolution: String,
+    /// Durasi video dalam detik (4 | 6 | 8 | 10); 0 = ikuti panel.
+    #[serde(default)]
+    pub duration: u32,
+    /// Jumlah hasil (1–4); 0 = ikuti panel.
+    #[serde(default)]
+    pub count: u32,
     /// Nama file input (isi file ada di flow-jobs/<id>/input/).
     pub files: Vec<String>,
     /// "queued" | "running" | "done" | "failed" | "cancelled"
@@ -154,6 +163,9 @@ pub fn create_job<R: Runtime>(
     aspect_ratio: String,
     prompt: String,
     download_resolution: String,
+    resolution: String,
+    duration: u32,
+    count: u32,
     files: Vec<(String, Vec<u8>)>,
 ) -> Result<Job, String> {
     let _guard = JOB_LOCK
@@ -185,6 +197,9 @@ pub fn create_job<R: Runtime>(
         aspect_ratio,
         prompt,
         download_resolution,
+        resolution,
+        duration,
+        count,
         files: names,
         status: "queued".to_string(),
         stage: "queued".to_string(),
@@ -297,6 +312,9 @@ fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String,
         "aspect_ratio": job.aspect_ratio,
         "prompt": job.prompt,
         "download_resolution": job.download_resolution,
+        "resolution": job.resolution,
+        "duration": job.duration,
+        "count": job.count,
         "files": absolute_files,
         "files_data": files_data,
         // Agar flow_script.js bisa memanggil endpoint klik terpercaya

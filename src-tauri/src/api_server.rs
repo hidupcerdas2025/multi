@@ -371,6 +371,15 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         let aspect_ratio = field("aspect_ratio");
         let prompt = field("prompt");
         let download_resolution = field("download_resolution");
+        let resolution = field("resolution");
+        let duration = parsed
+            .get("duration")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0) as u32;
+        let count = parsed
+            .get("count")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0) as u32;
         if account_id.trim().is_empty() || mode.trim().is_empty() || prompt.trim().is_empty() {
             return error_response(400, "job_invalid");
         }
@@ -407,7 +416,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
                 files.push((safe_name, bytes));
             }
         }
-        return match jobs::create_job(app, account_id, mode, model, aspect_ratio, prompt, download_resolution, files) {
+        return match jobs::create_job(app, account_id, mode, model, aspect_ratio, prompt, download_resolution, resolution, duration, count, files) {
             Ok(job) => json_response(
                 201,
                 serde_json::json!({ "job_id": job.id, "status": "queued" }),
