@@ -26,6 +26,7 @@ use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -260,8 +261,11 @@ fn eval_on_main_thread(app: &AppHandle, account_id: String, script: String) -> R
 }
 
 /// Susun skrip injeksi job: parameter job sebagai window.__akariuJob
-/// (files berisi PATH ABSOLUT file input), lalu isi flow_script.js
-/// dari AppLocalData bila ada; bila tidak ada, banner bawaan.
+/// (files berisi PATH ABSOLUT file input; files_data berisi nama +
+/// isi base64 tiap file input, karena skrip Flow yang berjalan di
+/// halaman tidak bisa membaca file lokal dari disk), lalu isi
+/// flow_script.js dari AppLocalData bila ada; bila tidak ada,
+/// banner bawaan. File input yang gagal dibaca dilewati saja.
 fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String, String> {
     let input_dir = jobs_dir(app)?.join(&job.id).join("input");
     let absolute_files: Vec<String> = job
@@ -269,6 +273,15 @@ fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String,
         .iter()
         .map(|name| input_dir.join(name).to_string_lossy().to_string())
         .collect();
+    let mut files_data: Vec<serde_json::Value> = Vec::new();
+    for name in &job.files {
+        if let Ok(bytes) = std::fs::read(input_dir.join(name)) {
+            files_data.push(serde_json::json!({
+                "name": name,
+                "base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+            }));
+        }
+    }
     let params = serde_json::json!({
         "id": job.id,
         "account_id": job.account_id,
@@ -277,6 +290,7 @@ fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String,
         "aspect_ratio": job.aspect_ratio,
         "prompt": job.prompt,
         "files": absolute_files,
+        "files_data": files_data,
     });
     let mut script = format!("window.__akariuJob = {params};\n");
     let flow_script_path = app
