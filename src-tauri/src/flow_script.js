@@ -1,0 +1,734 @@
+// flow_script.js — Skrip otomasi Google Flow untuk AkariuMulti.
+// Sejak Tahap 5 file ini DITANAM di binary aplikasi (src-tauri/src/
+// flow_script.js, dibaca jobs.rs lewat include_str!) — user tidak
+// perlu menyalin apa pun. Salinan di AppLocalData tetap didukung
+// sebagai timpaan darurat: bila ada dan tidak kosong, itu yang
+// dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
+// file ini.
+// Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.7 (2026-11-25): target unduhan DIBATASI sebanyak count job dan
+// potret awal menunggu jumlah kartu stabil. Sebab: job count=1 malam
+// 2026-11-25 ikut mengunduh gambar manual user yang dibuat tepat
+// sebelum job (kartunya belum ter-render saat potret, jadi terbaca
+// "judul baru") dan Flow mengirimnya sebagai zip berisi aset proyek.
+// v2.6.1 (2026-11-25): banner akhir dibuat jujur — "perintah unduh dikirim,
+// periksa folder flow-downloads". Skrip di halaman tidak bisa memastikan
+// file mendarat (koreksi user 2026-11-24: file kura-kura tidak mendarat walau
+// banner hijau "SELESAI - hasil diunduh" muncul). Lihat juga
+// tahap5-mitigasi-pembatasan.md butir 2.
+// Mode: text_to_image | image_to_image | text_to_video | frames_to_video | assets_to_video
+// v2.1: target unduh dikenali dari JUDUL BARU: potret semua teks tombol
+// sebelum generate; sesudah persen selesai, judul hasil adalah teks
+// tombol yang belum ada di potret (judul ringkasan Flow selalu baru).
+// Menu diambil dari "Opsi lainnya" yang menempel pada judul itu (mundur
+// = grup pratinjau, maju = grup grid). v2.0 gagal: judul target terbaca
+// sebagai nama ikon ("add", "favorite") dari grup pratinjau.
+// v2.0: target unduh diganti ke GRUP PRATINJAU (grup [Favorit][Gunakan]
+// [Opsi] pertama di halaman, judulnya tepat sesudah grup) — sesudah
+// generate selesai, pratinjau otomatis menampilkan hasil terbaru, dan
+// grup ini selalu ter-render. Kartu grid jadi cadangan saja (daftar
+// virtualnya terbukti tak bisa diandalkan saat job berjalan: v1.8/v1.9
+// menemukan 0 kartu selama menit-menit, lalu kartu lama acak).
+// v1.9: sebelum membaca kartu, galeri digulir ke atas dulu — daftarnya
+// virtual, kartu terbaru hanya ter-render bila area atas terlihat
+// (v1.8 menemukan 0 kartu / kartu lama di posisi gulir yang salah).
+// Awalan ikon satu kata ("image ...", "videocam ...") juga dibuang.
+// v1.8: deteksi selesai memakai SINYAL PERSEN dari log observasi
+// (selama membuat, halaman menampilkan "N%"; persen hilang 2 poll
+// berturut-turut = selesai), lalu unduh kartu terbaru. Mode OBSERVASI
+// tetap tersedia untuk riset.
+// v1.7: klik generate memakai KLIK TERPERCAYA dari aplikasi (CDP WebView2,
+// endpoint POST /accounts/{id}/click; token + alamat API disisipkan jobs.rs
+// ke window.__akariuJob). Tombol dicari ulang tepat sebelum diklik.
+// Bila panggilan API gagal, jatuh ke humanClick biasa.
+// v1.6: klik tombol generate diganti rangkaian event penunjuk lengkap
+// (pointerdown/mousedown/pointerup/mouseup/click di tengah tombol) — bukti
+// live 2026-11-24: .click() polos TIDAK memicu generate di mode Gambar
+// (klik manual normal, prompt & tombol semua benar), sedangkan mode Video
+// kebetulan menerimanya.
+// v1.5: mode OBSERVASI — bila prompt job diawali "OBS:", skrip tetap mengatur
+// mode dan mengklik generate, tapi sesudahnya TIDAK mengklik apa pun; ia
+// hanya mencatat keadaan mentah halaman tiap 5 detik ke log. Log v1.4
+// membuktikan layout halaman BERUBAH TOTAL saat generate (elemen <video>
+// 7 -> 1, kartu grid hilang dari DOM), jadi keadaan "sedang membuat" harus
+// dipetakan dulu sebelum deteksi selesai bisa dirancang dengan benar.
+// Judul kartu kini juga dibuang awalan ikonnya ("play_circle Kucing..." ->
+// "Kucing..."). Jeda antar klik dibuat sedikit acak.
+(function () {
+  var J = window.__akariuJob;
+  if (!J || !J.id) return;
+  if (window.__akariuStartedFor === J.id) return;
+  window.__akariuStartedFor = J.id;
+
+  function banner(text, ok) {
+    var d = document.getElementById('akariu-banner');
+    if (!d) {
+      d = document.createElement('div');
+      d.id = 'akariu-banner';
+      d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:999999;color:white;font-size:20px;text-align:center;padding:10px;font-family:sans-serif;';
+      document.body.appendChild(d);
+    }
+    d.style.background = ok ? 'green' : 'red';
+    d.textContent = text;
+  }
+  var LOG = [];
+  function log(msg) {
+    LOG.push(new Date().toISOString().slice(11, 19) + ' ' + msg);
+  }
+  function saveLog() {
+    try {
+      var b = new Blob([LOG.join('\n')], { type: 'text/plain' });
+      var x = document.createElement('a');
+      x.href = URL.createObjectURL(b);
+      x.download = 'akariu-log-' + J.id.slice(0, 8) + '.txt';
+      document.body.appendChild(x);
+      x.click();
+    } catch (e) { /* abaikan */ }
+  }
+  async function trustedClick(el) {
+    if (!J.api_token || !J.api_base || !J.account_id) {
+      humanClick(el);
+      return 'human-fallback';
+    }
+    var r = el.getBoundingClientRect();
+    var x = r.left + r.width / 2;
+    var y = r.top + r.height / 2;
+    var resp = await fetch(J.api_base + '/accounts/' + J.account_id + '/click', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + J.api_token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ x: x, y: y })
+    });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    return 'trusted';
+  }
+  function humanClick(el) {
+    var r = el.getBoundingClientRect();
+    var x = r.left + r.width / 2, y = r.top + r.height / 2;
+    var opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+    try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.dispatchEvent(new MouseEvent('click', opts));
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function jsleep(min, max) { return sleep(min + Math.random() * (max - min)); }
+  async function waitFor(fn, timeoutMs, label) {
+    var start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      var v = fn();
+      if (v) return v;
+      await sleep(500);
+    }
+    throw new Error('timeout menunggu: ' + label);
+  }
+  function byAria(part) {
+    return [...document.querySelectorAll('button')].find(function (e) {
+      return (e.getAttribute('aria-label') || '').includes(part);
+    });
+  }
+  // Teks kanonis elemen (lihat canonText di run): aria-label dulu, lalu
+  // textContent dengan awalan ikon menempel dibuang, terakhir innerText.
+  function ctext(e) {
+    if (!e) return '';
+    var a = (e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (a) return a;
+    var t = (e.textContent || '').replace(/\s+/g, ' ').trim();
+    var glues = ['play_circle', 'videocam', 'movie', 'image'];
+    for (var gi = 0; gi < glues.length; gi++) {
+      var g = glues[gi];
+      if (t.indexOf(g) === 0 && t.length > g.length && /[A-Z]/.test(t.charAt(g.length))) {
+        t = t.slice(g.length).trim();
+        break;
+      }
+    }
+    if (t) return t;
+    return (e.innerText || '').replace(/\s+/g, ' ').trim();
+  }
+  function radioByText(part) {
+    return [...document.querySelectorAll('button[role="radio"]')].find(function (e) {
+      return (e.innerText || '').includes(part);
+    });
+  }
+  function radioChecked(part) {
+    var r = radioByText(part);
+    return r && r.getAttribute('aria-checked') === 'true';
+  }
+  async function openSettings() {
+    if (document.querySelector('button[role="radio"]')) return;
+    var s = byAria('Pemicu setelan') || byAria('settings');
+    if (!s) throw new Error('tombol setelan tidak ditemukan');
+    s.click();
+    await waitFor(function () { return document.querySelector('button[role="radio"]'); }, 8000, 'panel setelan');
+    await sleep(400);
+  }
+  async function pickRadio(part, label) {
+    if (radioChecked(part)) return;
+    var r = await waitFor(function () { return radioByText(part); }, 8000, label);
+    r.click();
+    await jsleep(600, 1400);
+  }
+  async function pickModel(name) {
+    if (!name) return;
+    var btn = byAria('rangkaian model');
+    if (!btn) throw new Error('tombol model tidak ditemukan');
+    if ((btn.innerText || '').includes(name)) return;
+    btn.click();
+    var item = await waitFor(function () {
+      var items = [...document.querySelectorAll('[role="menuitem"]')].filter(function (e) {
+        return (e.innerText || '').includes(name);
+      });
+      items.sort(function (a, b) { return a.innerText.length - b.innerText.length; });
+      return items[0];
+    }, 8000, 'model ' + name);
+    item.click();
+    await jsleep(600, 1400);
+  }
+  function fileFromData(fd) {
+    var bin = atob(fd.base64);
+    var arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    var lower = (fd.name || '').toLowerCase();
+    var type = 'image/jpeg';
+    if (lower.endsWith('.png')) type = 'image/png';
+    else if (lower.endsWith('.webp')) type = 'image/webp';
+    else if (lower.endsWith('.gif')) type = 'image/gif';
+    return new File([arr], fd.name, { type: type });
+  }
+  function setInputFiles(input, files) {
+    var dt = new DataTransfer();
+    files.forEach(function (f) { dt.items.add(f); });
+    input.files = dt.files;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  // PILIH ASET DI PICKER (v2.3 — dipetakan dari flow-dump35): picker
+  // berisi tab (Semua/Gambar/Video/.../File yang diupload), tombol
+  // "Upload media", daftar [role="option"] aset (teks kanonis = nama
+  // atau judul + akhiran "Gambar"/"Video"), dan "Tambahkan ke perintah".
+  // Bila aset bernama sama SUDAH ada di daftar, upload dilewati dan
+  // aset itu langsung dipilih (usul user 2026-11-24: satu gambar bisa
+  // dipakai ulang untuk banyak prompt). Versi lama gagal di sini:
+  // tidur tetap 5 dtk, pencocokan nama rapuh, tanpa verifikasi —
+  // file sebenarnya TERUNGGAH (muncul sebagai aset galeri
+  // "Blue_peacock_..._17109a50.jpg") tapi tidak pernah terpilih/
+  // tertempel, lalu job lanjut generate teks dan membakar kredit.
+  function pickerOptions() {
+    return [...document.querySelectorAll('[role="option"]')];
+  }
+  function nameCore(name) {
+    return (name || '').replace(/\.[^.]+$/, '').replace(/[^a-z0-9]+/gi, '').toLowerCase();
+  }
+  function findOptionFor(name, pool) {
+    var list = pool || pickerOptions();
+    // 1) Nama file persis — aset unggahan tampil di daftar dengan nama
+    // file + ekstensinya ("kura kura.jpg"), aset hasil generate tampil
+    // dengan judul. Ini pembeda paling aman.
+    var raw = (name || '').toLowerCase();
+    if (raw) {
+      var exact = list.find(function (e) { return ctext(e).toLowerCase().includes(raw); });
+      if (exact) return exact;
+    }
+    // 2) Inti nama alfanumerik, hanya bila cukup panjang (>=10) — inti
+    // pendek seperti "kurakura" (dari "kura kura.jpg") pernah menabrak
+    // judul kartu lain "Beri kura-kura kacamata..." dan salah pilih.
+    var core = nameCore(name);
+    if (core.length < 10) return null;
+    return list.find(function (e) {
+      var t = ctext(e).replace(/[^a-z0-9]+/gi, '').toLowerCase();
+      return t.includes(core.slice(0, 24));
+    }) || null;
+  }
+  // Cegah dialog Open Windows (v2.6): klik "Upload media" membuat
+  // Flow mengklik input file, dan WebView membuka dialog pilih berkas
+  // yang tidak menutup sendiri (teramati 2026-11-24). Membatalkan
+  // aksi bawaan klik pada input file menekan dialog itu; unggahan
+  // DataTransfer memakai event change, bukan dialog. PERLU TES LIVE.
+  var fileDlgGuardOn = false;
+  function installFileDialogGuard() {
+    if (fileDlgGuardOn) return;
+    fileDlgGuardOn = true;
+    document.addEventListener('click', function (e) {
+      if (e.target && e.target.matches && e.target.matches('input[type="file"]')) {
+        e.preventDefault();
+      }
+    }, true);
+  }
+  async function uploadViaPicker(openPickerEl, fileDatas) {
+    openPickerEl.click();
+    await sleep(1500);
+    for (var fi = 0; fi < fileDatas.length; fi++) {
+      var fd = fileDatas[fi];
+      var existing = findOptionFor(fd.name);
+      if (existing) {
+        log('aset sudah ada, dipakai ulang: ' + ctext(existing));
+        existing.click();
+        await sleep(800);
+        continue;
+      }
+      var beforeKeys = pickerOptions().map(function (e) { return ctext(e); });
+      var upBtn = await waitFor(function () {
+        return [...document.querySelectorAll('button')].find(function (e) {
+          return ctext(e).includes('Upload media');
+        });
+      }, 10000, 'tombol Upload media');
+      installFileDialogGuard();
+      upBtn.click();
+      var input = await waitFor(function () {
+        return document.querySelector('input[type="file"]');
+      }, 10000, 'input file');
+      setInputFiles(input, [fileFromData(fd)]);
+      log('file dikirim ke input: ' + fd.name + ' - menunggu aset muncul');
+      var newOpt = await waitFor(function () {
+        var now = pickerOptions();
+        var byName = findOptionFor(fd.name, now);
+        if (byName && ctext(byName).indexOf('Mengupload') < 0) return byName;
+        return now.find(function (e) {
+          return beforeKeys.indexOf(ctext(e)) < 0 && ctext(e).indexOf('Mengupload') < 0;
+        }) || null;
+      }, 60000, 'aset hasil unggahan muncul: ' + fd.name);
+      log('aset unggahan muncul: ' + ctext(newOpt));
+      newOpt.click();
+      await sleep(800);
+    }
+    var add = await waitFor(function () {
+      var a = [...document.querySelectorAll('button')].find(function (e) {
+        return ctext(e).indexOf('Tambahkan ke perintah') === 0;
+      });
+      return a && !a.disabled ? a : null;
+    }, 15000, 'tombol Tambahkan ke perintah aktif');
+    add.click();
+    log('Tambahkan ke perintah diklik');
+    await sleep(1200);
+  }
+  // Gambar-gambar di wilayah komposer (leluhur kotak prompt) — bahan
+  // yang tertempel (chip bahan / isi slot frame) muncul di sini.
+  function composerImgs() {
+    var box = document.querySelector('div[role="textbox"]');
+    var out = [];
+    var el = box;
+    for (var i = 0; i < 6 && el; i++) {
+      el = el.parentElement;
+      if (el) {
+        [...el.querySelectorAll('img')].forEach(function (im) {
+          var s = im.src || im.currentSrc || '';
+          if (s && out.indexOf(s) < 0) out.push(s);
+        });
+      }
+    }
+    return out;
+  }
+
+  (async function run() {
+    try {
+      banner('JOB ' + J.id.slice(0, 8) + ' mulai - ' + J.mode);
+      // 1) Pastikan sudah di dalam proyek (ada kotak prompt). Alur masuk:
+      // landing -> klik "Create with Google Flow" -> daftar proyek di
+      // flow.google.com/ -> klik tautan proyek pertama (terakhir diubah).
+      // Navigasinya SPA (Angular), konteks skrip tidak hilang.
+      var tb = document.querySelector('div[role="textbox"]');
+      if (!tb) {
+        var clickedCreate = false, clickedProject = false;
+        tb = await waitFor(function () {
+          var box = document.querySelector('div[role="textbox"]');
+          if (box) return box;
+          var proj = document.querySelector('a[href^="/project/"]');
+          if (proj && !clickedProject) { clickedProject = true; proj.click(); return null; }
+          if (!clickedCreate) {
+            var create = [...document.querySelectorAll('a,button')].find(function (e) {
+              return (e.textContent || '').includes('Create with Google Flow');
+            });
+            if (create) { clickedCreate = true; create.click(); }
+          }
+          return null;
+        }, 60000, 'kotak prompt proyek');
+      }
+      var isVideo = J.mode.indexOf('video') >= 0;
+
+      // 2) Jenis + sub-mode lewat panel setelan
+      banner('JOB ' + J.id.slice(0, 8) + ' atur mode...');
+      await openSettings();
+      await pickRadio(isVideo ? 'Video' : 'Gambar', 'jenis');
+      if (isVideo) {
+        await pickRadio(J.mode === 'frames_to_video' ? 'Frame' : 'Bahan', 'sub-mode video');
+      }
+      // 3) Model + rasio (panel masih terbuka)
+      if (J.model) await pickModel(J.model);
+      if (J.aspect_ratio) await pickRadio(J.aspect_ratio, 'rasio ' + J.aspect_ratio);
+      // 3b) Parameter penuh (v2.6 — label radio dipetakan dari
+      // flow-dump36: resolusi "360p"/"720p", durasi "4 dtk".."10 dtk",
+      // jumlah "x1".."x4"). Kosong/0 = ikuti sisa setelan panel.
+      if (isVideo && J.resolution) await pickRadio(J.resolution, 'resolusi ' + J.resolution);
+      if (isVideo && J.duration) await pickRadio(J.duration + ' dtk', 'durasi ' + J.duration + ' dtk');
+      if (J.count) await pickRadio('x' + J.count, 'jumlah x' + J.count);
+      var s2 = byAria('Pemicu setelan');
+      if (s2) { s2.click(); await sleep(500); }
+
+      // 4) Unggah file bila ada. WAJIB terverifikasi tertempel di
+      // komposer; gagal = job berhenti (jangan bakar kredit untuk
+      // generate teks pada mode yang butuh gambar).
+      var files = J.files_data || [];
+      if (files.length > 0) {
+        banner('JOB ' + J.id.slice(0, 8) + ' unggah ' + files.length + ' file...');
+        var imgsBeforeUp = composerImgs();
+        if (J.mode === 'frames_to_video') {
+          var awal = await waitFor(function () {
+            return [...document.querySelectorAll('button')].find(function (e) { return ctext(e).trim() === 'Awal'; });
+          }, 10000, 'slot frame Awal');
+          await uploadViaPicker(awal, [files[0]]);
+          if (files.length > 1) {
+            var akhir = [...document.querySelectorAll('button')].find(function (e) { return ctext(e).trim() === 'Akhir'; });
+            if (akhir) await uploadViaPicker(akhir, [files[1]]);
+          }
+        } else {
+          var addBtn = await waitFor(function () { return byAria('Tambahkan bahan'); }, 10000, 'tombol tambah bahan');
+          await uploadViaPicker(addBtn, files);
+        }
+        var verified = await waitFor(function () {
+          var now = composerImgs();
+          return now.some(function (s) { return imgsBeforeUp.indexOf(s) < 0; }) ? now : null;
+        }, 15000, 'bahan terverifikasi tertempel di komposer').catch(function (e) { return null; });
+        if (!verified) {
+          throw new Error('upload tidak terverifikasi tertempel di komposer - job dihentikan sebelum generate');
+        }
+        log('upload terverifikasi: gambar tertempel di komposer');
+      }
+
+      // 5) Isi prompt (awalan "OBS:" mengaktifkan mode observasi, dibuang)
+      var OBS = (J.prompt || '').indexOf('OBS:') === 0;
+      var PROMPT = OBS ? (J.prompt || '').slice(4).trim() : (J.prompt || '');
+      banner('JOB ' + J.id.slice(0, 8) + ' isi prompt...');
+      tb = document.querySelector('div[role="textbox"]');
+      tb.focus();
+      document.execCommand('selectAll', false, null);
+      document.execCommand('insertText', false, PROMPT);
+      await sleep(600);
+
+      // 6) Potret kartu yang sudah ada, lalu klik generate.
+      // Kartu media dikenali dari grup tombolnya: [judul][Favorit][...][Opsi lainnya].
+      var CHROME = { 'Ciutkan': 1, 'Semua media': 1, 'Gambar': 1, 'Video': 1, 'Karakter': 1, 'Adegan': 1, 'Upload': 1, 'Favorit': 1, 'Gunakan kembali perintah': 1, 'Opsi lainnya': 1, 'Beranda': 1, 'Telusuri': 1, 'Setelan': 1, 'Bantuan produk': 1 };
+      // TEKS KANONIS tombol (v2.2 — akar masalah semalaman, terbukti di
+      // flow-dump33): judul kartu TIDAK ada di innerText (kosong!);
+      // judul tinggal di aria-label, dan di textContent dengan awalan
+      // ikon menempel ("imageSea turtle..."). innerText juga bergantung
+      // pada render/visibilitas, aria-label & textContent tidak. Semua
+      // pembacaan teks tombol di skrip ini memakai fungsi ini.
+      function canonText(e) { return ctext(e); }
+      function mediaCards() {
+        var btns = [...document.querySelectorAll('button')];
+        var cards = [];
+        btns.forEach(function (b, i) {
+          if ((b.getAttribute('aria-label') || '') !== 'Favorit') return;
+          // Judul kartu = tombol berteks tepat SEBELUM grup ini, dinormalkan,
+          // dan bukan label UI / nama ikon. Grup pratinjau urutannya terbalik
+          // (kontrol dulu, judul sesudahnya) sehingga tersingkir oleh ini.
+          var prev = btns[i - 1];
+          var title = prev ? canonText(prev) : '';
+          // Buang awalan ikon ligature: "play_circle Kucing..." -> "Kucing...",
+          // "image Modern ..." -> "Modern ..."
+          var ICON_WORDS = { image: 1, videocam: 1, movie: 1, play_circle: 1, dashboard: 1, accessibility_new: 1, drive_folder_upload: 1, folder: 1, delete: 1, add: 1, search: 1, help: 1, settings_2: 1, more_vert: 1, home: 1, filter_list: 1, spark_off: 1, arrow_forward: 1, push_pin: 1, keyboard_arrow_up: 1, keyboard_return: 1, favorite: 1, redo: 1, download: 1, share: 1, edit: 1, flag: 1, content_copy: 1, video_library: 1, photo_library: 1, play_movies: 1, add_2: 1, left_panel_close: 1 };
+          var firstWord = title.split(' ')[0];
+          if (ICON_WORDS[firstWord] || (/^[a-z0-9_]+$/.test(firstWord) && firstWord.indexOf('_') >= 0 && firstWord.indexOf('.') < 0)) {
+            title = title.slice(firstWord.length).trim();
+          }
+          if (!title || CHROME[title]) return;
+          if (title.indexOf('Ciutkan') >= 0) return;
+          // Nama ikon ligature: satu kata snake_case tanpa titik (nama file
+          // seperti "grid_1.png" punya titik, jadi lolos).
+          if (/^[a-z0-9_]+$/.test(title) && title.indexOf('.') < 0) return;
+          var opt = null;
+          for (var j = i; j < Math.min(btns.length, i + 4); j++) {
+            if ((btns[j].getAttribute('aria-label') || '') === 'Opsi lainnya') { opt = btns[j]; break; }
+          }
+          if (opt) cards.push({ title: title, opt: opt, btn: prev });
+        });
+        return cards;
+      }
+      // Target utama unduhan: grup pratinjau. Polanya [Favorit][...]
+      // [Opsi lainnya] lalu tombol judul SETELAH grup (kebalikan kartu
+      // grid). Grup Favorit pertama di halaman = milik pratinjau, dan
+      // sesudah generate selesai pratinjau menampilkan hasil terbaru.
+      function previewTarget() {
+        var btns = [...document.querySelectorAll('button')];
+        for (var i = 0; i < btns.length; i++) {
+          if ((btns[i].getAttribute('aria-label') || '') !== 'Favorit') continue;
+          // Bedakan dari kartu grid: Favorit kartu grid tepat didahului
+          // judulnya sendiri; Favorit pratinjau didahului tombol UI lain.
+          var prevTx = i > 0 ? (btns[i - 1].innerText || '').replace(/\s+/g, ' ').trim() : '';
+          var prevIsTitle = prevTx && !CHROME[prevTx] && prevTx.indexOf('Ciutkan') < 0 && !/^[a-z0-9_]+$/.test(prevTx);
+          if (prevIsTitle) continue;
+          var opt = null;
+          var j = i;
+          for (; j < Math.min(btns.length, i + 4); j++) {
+            if ((btns[j].getAttribute('aria-label') || '') === 'Opsi lainnya') { opt = btns[j]; break; }
+          }
+          if (!opt) continue;
+          var title = '';
+          for (var k = j + 1; k < Math.min(btns.length, j + 3); k++) {
+            var tx = canonText(btns[k]);
+            if (tx) { title = tx; break; }
+          }
+          if (title) return { title: title, opt: opt };
+        }
+        return null;
+      }
+      // Target v2.1: judul BARU (teks tombol yang tidak ada di potret
+      // awal, berbentuk kalimat). Menunya = "Opsi lainnya" terdekat dari
+      // tombol judul itu: mundur (grup pratinjau) atau maju (grup grid).
+      function newTitleTarget() {
+        var btns = [...document.querySelectorAll('button')];
+        for (var i = 0; i < btns.length; i++) {
+          var tx = canonText(btns[i]);
+          if (!tx || beforeTexts[tx]) continue;
+          if (tx.length < 10 || tx.indexOf(' ') < 0) continue;
+          if (CHROME[tx] || tx.indexOf('Ciutkan') >= 0) continue;
+          var opt = null;
+          for (var k = i - 1; k >= Math.max(0, i - 3) && !opt; k--) {
+            if ((btns[k].getAttribute('aria-label') || '') === 'Opsi lainnya') opt = btns[k];
+          }
+          for (var j = i + 1; j < Math.min(btns.length, i + 5) && !opt; j++) {
+            if ((btns[j].getAttribute('aria-label') || '') === 'Opsi lainnya') opt = btns[j];
+          }
+          if (opt) return { title: tx, opt: opt, btn: btns[i] };
+        }
+        return null;
+      }
+      // Semua judul baru sekaligus (untuk jumlah hasil x2/x3/x4).
+      function newTitleTargets() {
+        var out = [];
+        var btns = [...document.querySelectorAll('button')];
+        for (var i = 0; i < btns.length; i++) {
+          var tx = canonText(btns[i]);
+          if (!tx || beforeTexts[tx]) continue;
+          if (tx.length < 10 || tx.indexOf(' ') < 0) continue;
+          if (CHROME[tx] || tx.indexOf('Ciutkan') >= 0) continue;
+          var opt = null;
+          for (var k = i - 1; k >= Math.max(0, i - 3) && !opt; k--) {
+            if ((btns[k].getAttribute('aria-label') || '') === 'Opsi lainnya') opt = btns[k];
+          }
+          for (var j = i + 1; j < Math.min(btns.length, i + 5) && !opt; j++) {
+            if ((btns[j].getAttribute('aria-label') || '') === 'Opsi lainnya') opt = btns[j];
+          }
+          if (opt) out.push({ title: tx, opt: opt, btn: btns[i] });
+        }
+        return out;
+      }
+      // Galeri adalah daftar virtual: kartu hanya ter-render bila areanya
+      // terlihat. Gulir semua wadah yang bisa digulir ke atas agar kartu
+      // terbaru (urutan pertama) ikut ter-render.
+      function scrollGalleryTop() {
+        try { window.scrollTo(0, 0); } catch (e) {}
+        var any = document.querySelector('video,img');
+        var el = any;
+        while (el && el !== document.body) {
+          if (el.scrollHeight > el.clientHeight + 40) { el.scrollTop = 0; }
+          el = el.parentElement;
+        }
+      }
+      scrollGalleryTop();
+      await sleep(1000);
+      // Tunggu jumlah kartu stabil sebelum memotret (v2.7): galeri
+      // virtual merender bertahap; potret terlalu dini membuat kartu
+      // lama (mis. hasil manual user tepat sebelum job) terbaca
+      // sebagai "judul baru" dan ikut terunduh (kejadian zip 2026-11-25).
+      var snapPrev = -1, snapStable = 0, snapStart = Date.now();
+      while (snapStable < 2 && Date.now() - snapStart < 6000) {
+        var snapCount = mediaCards().length;
+        if (snapCount === snapPrev) snapStable++; else snapStable = 0;
+        snapPrev = snapCount;
+        if (snapStable < 2) await sleep(800);
+      }
+      var beforeCards = mediaCards();
+      var beforeTitles = {};
+      beforeCards.forEach(function (c) { beforeTitles[c.title] = true; });
+      // Potret mentah: SEMUA teks tombol di halaman (untuk v2.1).
+      var beforeTexts = {};
+      [...document.querySelectorAll('button')].forEach(function (b) {
+        var t = canonText(b);
+        if (t) beforeTexts[t] = true;
+      });
+      log('potret awal (' + beforeCards.length + ' kartu): ' + beforeCards.map(function (c) { return c.title; }).join(' | ') + ' video=' + document.querySelectorAll('video').length);
+
+      var gen = await waitFor(function () {
+        var g = byAria('Mulai pembuatan');
+        return g && !g.disabled ? g : null;
+      }, 10000, 'tombol generate aktif');
+      // Cari ulang tombol tepat sebelum klik (elemen bisa diganti Flow
+      // setelah prompt terisi; referensi lama bisa basi).
+      var genFresh = byAria('Mulai pembuatan');
+      if (genFresh && !genFresh.disabled) gen = genFresh;
+      var how = 'human';
+      try {
+        how = await trustedClick(gen);
+      } catch (e) {
+        log('klik terpercaya gagal (' + e.message + '), fallback humanClick');
+        humanClick(gen);
+      }
+      log('generate diklik (' + how + '), mode ' + J.mode);
+      banner('JOB ' + J.id.slice(0, 8) + ' GENERATE DIKLIK - ' + J.mode + ' (menunggu hasil...)', true);
+
+      // 7-OBS) Mode observasi: jangan klik apa pun; catat keadaan mentah
+      // halaman tiap 5 detik selama 8 menit, lalu simpan log.
+      if (OBS) {
+        log('MODE OBSERVASI - tidak ada klik sesudah generate');
+        var obsDeadline = Date.now() + 8 * 60 * 1000;
+        while (Date.now() < obsDeadline) {
+          await sleep(5000);
+          var vids = [...document.querySelectorAll('video')].map(function (v) {
+            var s = v.currentSrc || v.src || '';
+            return 'rs' + v.readyState + '/d' + (isNaN(v.duration) ? '?' : Math.round(v.duration)) + '/' + (s ? s.slice(0, 24) : 'nosrc');
+          });
+          var bt = document.body.innerText || '';
+          var pcts = (bt.match(/\d{1,3}\s?%/g) || []).slice(0, 3).join(',');
+          var kw = '';
+          var low = bt.toLowerCase();
+          ['membuat', 'sedang', 'menghasilkan', 'proses', 'tunggu'].forEach(function (k) {
+            var ix = low.indexOf(k);
+            if (ix >= 0 && !kw) kw = bt.slice(Math.max(0, ix - 20), ix + 60).replace(/\s+/g, ' ');
+          });
+          log('obs video=' + vids.length + ' [' + vids.join(' ; ') + '] img=' + document.querySelectorAll('img').length + ' menuitem=' + document.querySelectorAll('[role="menuitem"]').length + ' pct=[' + pcts + '] kw=[' + kw + ']');
+        }
+        saveLog();
+        banner('JOB ' + J.id.slice(0, 8) + ' OBSERVASI selesai - kirim file akariu-log ke Mumus', true);
+        return;
+      }
+
+      // 7) Tunggu selesai dengan SINYAL PERSEN (terbukti dari log
+      // observasi 2026-11-24: selama membuat, halaman menampilkan "N%"
+      // yang naik sampai 100%, lalu hilang — hilangnya = selesai).
+      // Setelah selesai, unduh kartu terbaru: yang judulnya baru bila
+      // terdeteksi; bila tidak, kartu pertama galeri (terurut terbaru
+      // dulu). Cadangan: bila persen tak pernah muncul dalam 90 detik,
+      // tetap coba targetkan kartu (menu tanpa Download akan ditutup
+      // lagi dan menunggu).
+      var deadline = Date.now() + 8 * 60 * 1000;
+      var startWait = Date.now();
+      var downloaded = false;
+      var seenPct = false;
+      var quietPolls = 0;
+      var downloadedTitles = {};
+      var doneQuiet = 0;
+      while (Date.now() < deadline && !downloaded) {
+        await sleep(4000);
+        var pctNow = (document.body.innerText || '').match(/\d{1,3}\s?%/g);
+        if (pctNow) {
+          if (!seenPct) log('progres persen muncul: ' + pctNow.join(','));
+          seenPct = true;
+          quietPolls = 0;
+          continue;
+        }
+        if (seenPct) {
+          quietPolls++;
+          log('persen hilang, poll tenang ke-' + quietPolls);
+          if (quietPolls < 2) continue;
+        } else if (Date.now() - startWait < 90000) {
+          continue;
+        }
+        var allNew = newTitleTargets().filter(function (t) { return !downloadedTitles[t.title]; });
+        // Batasi target sebanyak sisa jatah count job (v2.7): judul
+        // baru di luar jatah (mis. karya manual user yang baru
+        // ter-render) TIDAK diunduh — pada 2026-11-25 target ekstra
+        // membuat Flow mengirim zip berisi aset proyek. Galeri
+        // terurut terbaru dulu, jadi target pertama = hasil job ini.
+        var remainingSlots = Math.max(0, (parseInt(J.count, 10) || 1) - Object.keys(downloadedTitles).length);
+        var targets = allNew.slice(0, remainingSlots);
+        if (allNew.length > targets.length) {
+          log('judul baru ekstra diabaikan (di luar count): ' + allNew.slice(targets.length).map(function (t) { return t.title; }).join(' | '));
+        }
+        if (targets.length > 0) log('judul baru terdeteksi: ' + targets.map(function (t) { return t.title; }).join(' | '));
+        if (targets.length === 0 && Object.keys(downloadedTitles).length === 0) {
+          scrollGalleryTop();
+          await sleep(1500);
+          var nowCards = mediaCards();
+          var fresh = nowCards.filter(function (c) { return !beforeTitles[c.title]; });
+          if (fresh.length === 0 && nowCards.length > beforeCards.length) {
+            fresh = nowCards.slice(0, nowCards.length - beforeCards.length);
+          }
+          if (fresh.length === 0 && nowCards.length > 0) {
+            fresh = [nowCards[0]];
+          }
+          if (fresh.length > 0) targets = [fresh[0]];
+          log('target grid: [' + fresh.map(function (c) { return c.title; }).join(' | ') + '] dari ' + nowCards.length + ' kartu');
+        }
+        if (targets.length === 0) {
+          // Sudah ada yang terunduh dan tak ada judul baru tersisa
+          // selama 2 poll berturut-turut -> selesai (jumlah hasil
+          // x2/x3/x4 diunduh satu per satu di putaran sebelumnya).
+          if (Object.keys(downloadedTitles).length > 0) {
+            doneQuiet++;
+            if (doneQuiet >= 2) downloaded = true;
+          }
+          continue;
+        }
+        doneQuiet = 0;
+        for (var ti2 = 0; ti2 < targets.length; ti2++) {
+          var target = targets[ti2];
+          log('buka menu kartu: ' + target.title);
+          var menuOpt = target.opt;
+          if (target.btn) {
+            // Paksa kartu jadi terpilih/pratinjau dulu (resep perbaikan
+            // corgi yang terbukti), lalu pakai menu milik pratinjau bila
+            // pratinjau benar menampilkan kartu ini.
+            target.btn.click();
+            await sleep(1500);
+            var pt = previewTarget();
+            if (pt && pt.title === target.title) {
+              menuOpt = pt.opt;
+              log('memakai menu pratinjau untuk: ' + pt.title);
+            }
+          }
+          menuOpt.click();
+          await sleep(2000);
+          var dl = [...document.querySelectorAll('[role="menuitem"]')].find(function (e) {
+            return (e.innerText || '').includes('Download');
+          });
+          if (dl) {
+            dl.click();
+            // Submenu resolusi: pilih sesuai parameter job
+            // download_resolution (mis. "720p"), bawaan "Ukuran asli".
+            await sleep(2000);
+            var want = J.download_resolution || 'Ukuran asli';
+            var res = [...document.querySelectorAll('[role="menuitem"]')].find(function (e) {
+              return (e.innerText || '').includes(want);
+            });
+            if (!res && want !== 'Ukuran asli') {
+              res = [...document.querySelectorAll('[role="menuitem"]')].find(function (e) {
+                return (e.innerText || '').includes('Ukuran asli');
+              });
+            }
+            if (res) {
+              res.click();
+              downloadedTitles[target.title] = true;
+              log('resolusi diklik: ' + want + ' untuk kartu: ' + target.title);
+              await sleep(1000);
+            } else {
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              await sleep(300);
+            }
+          } else {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            await sleep(300);
+          }
+        }
+        if (Object.keys(downloadedTitles).length > 0) {
+          banner('JOB ' + J.id.slice(0, 8) + ' perintah unduh dikirim (' + Object.keys(downloadedTitles).length + ' hasil) - periksa folder flow-downloads', true);
+        }
+        // Jatah job terpenuhi -> selesai segera, jangan menunggu
+        // poll tenang (v2.7).
+        if (Object.keys(downloadedTitles).length >= (parseInt(J.count, 10) || 1)) {
+          downloaded = true;
+          log('kuota unduhan job terpenuhi: ' + Object.keys(downloadedTitles).length + ' hasil');
+        }
+      }
+      if (!downloaded) {
+        log('timeout 8 menit tanpa unduhan');
+        banner('JOB ' + J.id.slice(0, 8) + ' generate diklik, hasil belum terunduh otomatis (timeout 8 mnt) - unduh manual dari galeri');
+      }
+      saveLog();
+    } catch (err) {
+      log('ERROR: ' + err.message);
+      saveLog();
+      banner('JOB ' + J.id.slice(0, 8) + ' ERROR: ' + err.message);
+    }
+  })();
+})();

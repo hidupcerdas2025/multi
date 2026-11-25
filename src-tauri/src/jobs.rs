@@ -11,14 +11,13 @@
 //   1. buka akun job di WebView (jalur main thread, cek lisensi)
 //   2. tunggu halaman Flow termuat
 //   3. suntik skrip: window.__akariuJob = <parameter job>,
-//      diikuti isi AppLocalData/flow_script.js bila ada.
+//      diikuti skrip otomasi Flow (timpaan AppLocalData bila ada,
+//      kalau tidak versi tertanam di binary — Tahap 5).
 //
-// CATATAN TAHAP 4: skrip Flow beneran (upload -> prompt ->
-// generate -> download) tinggal ditulis sebagai flow_script.js
-// di AppLocalData yang membaca window.__akariuJob. Worker ini
-// TIDAK perlu berubah. Bila flow_script.js belum ada, worker
-// menyuntik banner bawaan "JOB <id> SIAP - <mode>" sebagai
-// bukti pipa job jalan.
+// CATATAN TAHAP 4/5: skrip Flow (upload -> prompt -> generate ->
+// download) membaca window.__akariuJob. Sejak Tahap 5 skrip itu
+// ditanam di binary (include_str!) sehingga user tidak perlu
+// menyalin file; AppLocalData hanya timpaan darurat.
 // ============================================================
 
 use std::path::PathBuf;
@@ -35,6 +34,14 @@ use crate::license_store;
 use crate::webview_manager;
 
 const DEFAULT_ACCOUNT_URL: &str = "https://flow.google";
+
+/// Skrip otomasi Flow yang DITANAM di binary (Tahap 5): file
+/// flow_script.js di folder src yang sama dengan file ini ikut
+/// dikompilasi ke aplikasi, jadi otomasi jalan tanpa user menyalin
+/// file apa pun. File flow_script.js di AppLocalData tetap didukung
+/// sebagai TIMPAAN (override darurat/pengembangan) — bila ada dan
+/// tidak kosong, isinya yang dipakai menggantikan versi tertanam.
+const EMBEDDED_FLOW_SCRIPT: &str = include_str!("flow_script.js");
 
 /// Semua tulis file job melewati satu lock global ini agar
 /// thread API dan thread worker tidak saling menimpa file.
@@ -285,9 +292,11 @@ fn eval_on_main_thread(app: &AppHandle, account_id: String, script: String) -> R
 /// Susun skrip injeksi job: parameter job sebagai window.__akariuJob
 /// (files berisi PATH ABSOLUT file input; files_data berisi nama +
 /// isi base64 tiap file input, karena skrip Flow yang berjalan di
-/// halaman tidak bisa membaca file lokal dari disk), lalu isi
-/// flow_script.js dari AppLocalData bila ada; bila tidak ada,
-/// banner bawaan. File input yang gagal dibaca dilewati saja.
+/// halaman tidak bisa membaca file lokal dari disk), lalu skrip
+/// otomasi Flow: dari AppLocalData bila ada (timpaan), kalau tidak
+/// versi tertanam di binary (EMBEDDED_FLOW_SCRIPT). Banner bawaan
+/// hanya muncul bila keduanya kosong. File input yang gagal dibaca
+/// dilewati saja.
 fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String, String> {
     let input_dir = jobs_dir(app)?.join(&job.id).join("input");
     let absolute_files: Vec<String> = job
@@ -327,17 +336,24 @@ fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String,
         .path()
         .resolve("flow_script.js", BaseDirectory::AppLocalData)
         .map_err(|e| e.to_string())?;
-    match std::fs::read_to_string(&flow_script_path) {
-        Ok(content) => script.push_str(&content),
-        Err(_) => {
-            let short_id: String = job.id.chars().take(8).collect();
-            let label = format!("JOB {short_id} SIAP - {}", job.mode);
-            let label_json =
-                serde_json::to_string(&label).map_err(|e| e.to_string())?;
-            script.push_str(&format!(
-                "var d=document.createElement('div');d.textContent={label_json};d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:999999;background:red;color:white;font-size:32px;text-align:center;padding:16px';document.body.appendChild(d);"
-            ));
-        }
+    // Timpaan AppLocalData menang bila ada dan tidak kosong; selain
+    // itu pakai skrip tertanam. Banner bawaan hanya bila keduanya
+    // kosong (tidak terjadi pada build resmi — pengaman saja).
+    let override_script = std::fs::read_to_string(&flow_script_path)
+        .ok()
+        .filter(|c| !c.trim().is_empty());
+    let flow_script = override_script
+        .unwrap_or_else(|| EMBEDDED_FLOW_SCRIPT.to_string());
+    if flow_script.trim().is_empty() {
+        let short_id: String = job.id.chars().take(8).collect();
+        let label = format!("JOB {short_id} SIAP - {}", job.mode);
+        let label_json =
+            serde_json::to_string(&label).map_err(|e| e.to_string())?;
+        script.push_str(&format!(
+            "var d=document.createElement('div');d.textContent={label_json};d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:999999;background:red;color:white;font-size:32px;text-align:center;padding:16px';document.body.appendChild(d);"
+        ));
+    } else {
+        script.push_str(&flow_script);
     }
     Ok(script)
 }
