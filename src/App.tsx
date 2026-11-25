@@ -1386,6 +1386,20 @@ function Settings({
     </div>
   )
 }
+interface QuarantineEntry {
+  account_id: string
+  reason: string
+  detail: string
+  at: number
+}
+interface JobSummary {
+  id: string
+  account_id: string
+  mode: string
+  status: string
+  stage: string
+  created_at: number
+}
 interface AutomationSettings {
   downloads_dir: string
   tailscale_enabled: boolean
@@ -1429,13 +1443,48 @@ function AutomationPage() {
   const [error, setError] = useState("")
   const [confirmRegen, setConfirmRegen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [quarantine, setQuarantine] = useState<QuarantineEntry[]>([])
+  const [recentJobs, setRecentJobs] = useState<JobSummary[]>([])
+  const [accountNames, setAccountNames] = useState<Record<string, string>>({})
+
+  const loadStatus = (tok: string) => {
+    invoke<QuarantineEntry[]>("get_quarantine_list")
+      .then((list) => setQuarantine(list))
+      .catch(() => {})
+    if (!tok) return
+    const headers = { Authorization: `Bearer ${tok}` }
+    fetch("http://127.0.0.1:8765/jobs", { headers })
+      .then((r) => r.json())
+      .then((j) => setRecentJobs(Array.isArray(j.jobs) ? j.jobs.slice(-8).reverse() : []))
+      .catch(() => {})
+    fetch("http://127.0.0.1:8765/accounts", { headers })
+      .then((r) => r.json())
+      .then((j) => {
+        const map: Record<string, string> = {}
+        if (Array.isArray(j.accounts)) {
+          j.accounts.forEach((a: { id: string; name: string }) => {
+            map[a.id] = a.name
+          })
+        }
+        setAccountNames(map)
+      })
+      .catch(() => {})
+  }
+  const releaseQuarantine = (accountId: string) => {
+    invoke("release_account_quarantine", { accountId })
+      .then(() => loadStatus(token))
+      .catch((e) => setError(String(e)))
+  }
 
   useEffect(() => {
     invoke<AutomationSettings>("load_automation_settings")
       .then((s) => setSettings(s))
       .catch((e) => setError(String(e)))
     invoke<string>("get_api_token")
-      .then((t) => setToken(t))
+      .then((t) => {
+        setToken(t)
+        loadStatus(t)
+      })
       .catch(() => setToken(""))
     fetch("http://127.0.0.1:8765/health")
       .then((r) => r.json())
@@ -1682,6 +1731,53 @@ function AutomationPage() {
           </label>
         </div>
         <span className="badge">{settings.tailscale_enabled ? "TERSIMPAN: IZINKAN" : "MATI"}</span>
+      </section>
+
+      <section>
+        <div>
+          <div className="eyebrow">STATUS AKUN & JOB</div>
+          <h2>Karantina dan job terakhir</h2>
+          <p>
+            Akun yang terdeteksi diperingatkan Flow dikarantina otomatis —
+            job untuk akun itu ditolak worker sampai karantinanya dilepas
+            di sini.
+          </p>
+          {quarantine.length === 0 ? (
+            <p>Tidak ada akun terkarantina.</p>
+          ) : (
+            quarantine.map((q) => (
+              <div key={q.account_id} style={{ marginTop: "10px" }}>
+                <p>
+                  <strong>{accountNames[q.account_id] || q.account_id.slice(0, 8)}</strong>
+                  {" — "}
+                  {q.reason} ({new Date(q.at * 1000).toLocaleString()})
+                </p>
+                {q.detail && <p>{q.detail}</p>}
+                <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+                  <button className="secondary" onClick={() => releaseQuarantine(q.account_id)}>
+                    Lepas karantina
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+          <label style={AUTO_LABEL_STYLE}>Job terakhir</label>
+          {recentJobs.length === 0 ? (
+            <p>Belum ada job tercatat.</p>
+          ) : (
+            recentJobs.map((j) => (
+              <p key={j.id}>
+                {accountNames[j.account_id] || j.account_id.slice(0, 8)} • {j.mode} • {j.status} • {j.stage}
+              </p>
+            ))
+          )}
+          <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+            <button className="secondary" onClick={() => loadStatus(token)}>
+              Muat ulang status
+            </button>
+          </div>
+        </div>
+        <span className="badge">{quarantine.length > 0 ? `${quarantine.length} TERKARANTINA` : "AMAN"}</span>
       </section>
 
       <section>
