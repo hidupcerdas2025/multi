@@ -367,21 +367,62 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         };
         let account_id = field("account_id");
         let mode = field("mode");
-        let model = field("model");
-        let aspect_ratio = field("aspect_ratio");
+        let mut model = field("model");
+        let mut aspect_ratio = field("aspect_ratio");
         let prompt = field("prompt");
-        let download_resolution = field("download_resolution");
-        let resolution = field("resolution");
-        let duration = parsed
+        let mut download_resolution = field("download_resolution");
+        let mut resolution = field("resolution");
+        let mut duration = parsed
             .get("duration")
             .and_then(|value| value.as_u64())
             .unwrap_or(0) as u32;
-        let count = parsed
+        let mut count = parsed
             .get("count")
             .and_then(|value| value.as_u64())
             .unwrap_or(0) as u32;
         if account_id.trim().is_empty() || mode.trim().is_empty() || prompt.trim().is_empty() {
             return error_response(400, "job_invalid");
+        }
+        // Default dari setelan otomasi (Tahap 5 bagian 2b-1): kolom
+        // yang tidak disebut job diisi dari panel "Otomasi AI" sesuai
+        // mode (gambar/video). Nilai yang disebut job selalu menang.
+        {
+            let settings = crate::automation_store::load_settings(app);
+            let is_video = mode.contains("video");
+            if model.trim().is_empty() {
+                model = if is_video {
+                    settings.vid_model.clone()
+                } else {
+                    settings.img_model.clone()
+                };
+            }
+            if aspect_ratio.trim().is_empty() {
+                aspect_ratio = if is_video {
+                    settings.vid_ratio.clone()
+                } else {
+                    settings.img_ratio.clone()
+                };
+            }
+            if download_resolution.trim().is_empty() {
+                download_resolution = if is_video {
+                    settings.vid_download_resolution.clone()
+                } else {
+                    settings.img_download_resolution.clone()
+                };
+            }
+            if is_video && resolution.trim().is_empty() {
+                resolution = settings.vid_resolution.clone();
+            }
+            if is_video && duration == 0 {
+                duration = settings.vid_duration;
+            }
+            if count == 0 {
+                count = if is_video {
+                    settings.vid_count
+                } else {
+                    settings.img_count
+                };
+            }
         }
         let accounts = match account_store::load_accounts_vec(app) {
             Ok(accounts) => accounts,
