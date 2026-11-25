@@ -7,6 +7,7 @@ mod license_store;
 mod webview_manager;
 mod api_server;
 mod jobs;
+mod automation_store;
 
 async fn run_on_ui_thread<F, T>(app: &tauri::AppHandle, operation: F) -> Result<T, String>
 where
@@ -179,6 +180,10 @@ pub fn run() {
             license_store::clear_license_state,
             account_store::load_accounts,
             account_store::save_accounts,
+            automation_store::load_automation_settings,
+            automation_store::save_automation_settings,
+            automation_store::get_api_token,
+            automation_store::regenerate_api_token,
             service_store::load_services, // <--- Tambahkan baris ini
             service_store::save_services  // <--- Tambahkan baris ini
         ])

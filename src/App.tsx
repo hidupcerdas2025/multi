@@ -543,6 +543,8 @@ const visible = useMemo(() => {
                 ? "SETTINGS"
                 : view === "favorites"
                 ? "FAVORITES"
+                : view === "automation"
+                ? "OTOMASI AI"
                 : view.toUpperCase()}
             </div>
             <h1>
@@ -553,6 +555,7 @@ const visible = useMemo(() => {
                 : view === "info" ? "How to Use AkariuMulti"
                 : view === "flow-accounts" ? "Google Flow Accounts"
                 : view === "claude-accounts" ? "Claude Accounts"
+                : view === "automation" ? "Otomasi AI"
                 : "All Accounts"}
             </h1>
             <p>
@@ -566,6 +569,8 @@ const visible = useMemo(() => {
                 ? "Keep AkariuMulti up to date with the latest version."
                 : view === "info"
                 ? "A quick guide to managing your Google Flow accounts."
+                : view === "automation"
+                ? "Koneksi API, folder hasil, default job, dan tempo aman untuk asisten AI Anda."
                 : "Manage your Google Flow accounts in one place."}
             </p>
             {view === "accounts" && (
@@ -596,6 +601,8 @@ const visible = useMemo(() => {
         </header>
         {view === "settings" ? (
           <Settings profile={profile} onAvatarChange={updateProfileAvatar} />
+        ) : view === "automation" ? (
+          <AutomationPage />
         ) : view === "license" ? (
           <LicensePage 
             licenseState={licenseState} 
@@ -852,6 +859,10 @@ function Sidebar({
       >
         <SidebarIcon name="info" /> <span>Info</span>
       </button>
+
+      <button disabled={!licensed} className={view === "automation" ? "active" : ""} onClick={() => setView("automation")}>
+        <SidebarIcon name="automation" /> <span>Otomasi AI</span>
+      </button>
 {/* --- TAMBAHKAN TOMBOL WEBSITE & KOMUNITAS DI SINI --- */}
       <button
         onClick={() => invoke("open_external_url", { url: websiteUrl })}
@@ -899,7 +910,7 @@ function Sidebar({
     </aside>
   )
 }
-function SidebarIcon({ name }: { name: "accounts" | "favorites" | "license" | "updates" | "info" | "settings" | "website" }) {
+function SidebarIcon({ name }: { name: "accounts" | "favorites" | "license" | "updates" | "info" | "settings" | "website" | "automation" }) {
   const common = { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true }
   const paths = {
     accounts: <><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><rect x="14" y="14" width="6" height="6" rx="1" /></>,
@@ -910,6 +921,7 @@ function SidebarIcon({ name }: { name: "accounts" | "favorites" | "license" | "u
     settings: <><path d="M4 6h16M4 12h16M4 18h16" /><circle cx="9" cy="6" r="1.8" fill="currentColor" stroke="none" /><circle cx="15" cy="12" r="1.8" fill="currentColor" stroke="none" /><circle cx="10" cy="18" r="1.8" fill="currentColor" stroke="none" /></>,
 // --- TAMBAHKAN BARIS INI UNTUK IKON WEBSITE ---
     website: <><circle cx="12" cy="12" r="10" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /><path d="M2 12h20" /></>,
+    automation: <path d="M13 2 4.5 13.5H11L9.8 22l8.7-11.5H12L13 2Z" />,
   }
   return <svg className="sidebar-icon" {...common}>{paths[name]}</svg>
 }
@@ -1373,6 +1385,292 @@ function Settings({
     </div>
   )
 }
+interface AutomationSettings {
+  downloads_dir: string
+  tailscale_enabled: boolean
+  img_model: string
+  img_ratio: string
+  img_count: number
+  vid_model: string
+  vid_ratio: string
+  vid_resolution: string
+  vid_duration: number
+  vid_count: number
+  gap_min_secs: number
+  gap_max_secs: number
+  daily_cap: number
+}
+
+const AUTO_INPUT_STYLE = {
+  width: "100%",
+  height: "46px",
+  borderRadius: "10px",
+  background: "#131619",
+  color: "#e8e9e9",
+  border: "1px solid #363a3d",
+  padding: "0 14px",
+}
+const AUTO_LABEL_STYLE = {
+  display: "block",
+  fontSize: "12px",
+  color: "#8a8e91",
+  marginBottom: "6px",
+  marginTop: "12px",
+}
+
+function AutomationPage() {
+  const [settings, setSettings] = useState<AutomationSettings | null>(null)
+  const [token, setToken] = useState("")
+  const [health, setHealth] = useState<string>("memeriksa...")
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState("")
+  const [confirmRegen, setConfirmRegen] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    invoke<AutomationSettings>("load_automation_settings")
+      .then((s) => setSettings(s))
+      .catch((e) => setError(String(e)))
+    invoke<string>("get_api_token")
+      .then((t) => setToken(t))
+      .catch(() => setToken(""))
+    fetch("http://127.0.0.1:8765/health")
+      .then((r) => r.json())
+      .then((j) => setHealth(j && j.status === "ok" ? `aktif (v${j.version})` : "tidak dikenal"))
+      .catch(() => setHealth("tidak terjangkau"))
+  }, [])
+
+  if (!settings) {
+    return (
+      <div className="settings">
+        <section>
+          <div>
+            <div className="eyebrow">OTOMASI AI</div>
+            <h2>Memuat setelan...</h2>
+            {error && <p className="dialog-error">{error}</p>}
+          </div>
+        </section>
+      </div>
+    )
+  }
+
+  const upd = (patch: Partial<AutomationSettings>) => {
+    setSettings({ ...settings, ...patch })
+    setSaved(false)
+  }
+  const num = (v: string, fallback: number) => {
+    const n = parseInt(v, 10)
+    return Number.isFinite(n) && n >= 0 ? n : fallback
+  }
+  const save = () => {
+    invoke("save_automation_settings", { settings })
+      .then(() => {
+        setSaved(true)
+        setError("")
+      })
+      .catch((e) => setError(String(e)))
+  }
+  const copyToken = () => {
+    if (!token) return
+    navigator.clipboard
+      .writeText(token)
+      .then(() => {
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2000)
+      })
+      .catch(() => setError("gagal menyalin token"))
+  }
+  const regen = () => {
+    invoke<string>("regenerate_api_token")
+      .then((t) => {
+        setToken(t)
+        setConfirmRegen(false)
+        setError("")
+      })
+      .catch((e) => setError(String(e)))
+  }
+
+  return (
+    <div className="settings">
+      <section>
+        <div>
+          <div className="eyebrow">KONEKSI API</div>
+          <h2>API lokal untuk asisten AI</h2>
+          <p>
+            Alamat: http://127.0.0.1:8765 — status: {health}. Berikan alamat
+            ini dan token di bawah kepada asisten AI Anda satu kali; ia yang
+            akan menjalankan job Flow dari chat.
+          </p>
+          <label style={AUTO_LABEL_STYLE}>Token API</label>
+          <input readOnly value={token} style={AUTO_INPUT_STYLE} />
+          <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+            <button className="secondary" onClick={copyToken}>
+              {copied ? "Tersalin ✓" : "Salin token"}
+            </button>
+            {confirmRegen ? (
+              <>
+                <button className="danger" onClick={regen}>
+                  Ya, buat token baru
+                </button>
+                <button className="secondary" onClick={() => setConfirmRegen(false)}>
+                  Batal
+                </button>
+              </>
+            ) : (
+              <button className="secondary" onClick={() => setConfirmRegen(true)}>
+                Regenerasi token
+              </button>
+            )}
+          </div>
+          {confirmRegen && (
+            <p>Token lama langsung berhenti berlaku. Asisten AI yang sudah terhubung harus diberi token baru.</p>
+          )}
+        </div>
+        <span className="badge">{health.startsWith("aktif") ? "API AKTIF" : "API MATI"}</span>
+      </section>
+
+      <section>
+        <div>
+          <div className="eyebrow">FOLDER HASIL</div>
+          <h2>Tempat menyimpan hasil Flow</h2>
+          <p>
+            Semua unduhan dari WebView (video/gambar Flow) masuk ke folder
+            ini. Kosongkan untuk memakai folder bawaan aplikasi.
+          </p>
+          <label style={AUTO_LABEL_STYLE}>Folder hasil (jalur lengkap)</label>
+          <input
+            value={settings.downloads_dir}
+            onChange={(e) => upd({ downloads_dir: e.target.value })}
+            placeholder="Contoh: D:\\Hasil Flow"
+            style={AUTO_INPUT_STYLE}
+          />
+        </div>
+      </section>
+
+      <section>
+        <div>
+          <div className="eyebrow">DEFAULT GAMBAR</div>
+          <h2>Default job gambar</h2>
+          <p>Dipakai bila job dari chat tidak menyebut model/rasio/jumlah.</p>
+          <label style={AUTO_LABEL_STYLE}>Model</label>
+          <select value={settings.img_model} onChange={(e) => upd({ img_model: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option>Nano Banana Pro</option>
+            <option>Nano Banana 2 Lite</option>
+            <option>Nano Banana 2.1</option>
+          </select>
+          <label style={AUTO_LABEL_STYLE}>Rasio</label>
+          <select value={settings.img_ratio} onChange={(e) => upd({ img_ratio: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option>16:9</option>
+            <option>4:3</option>
+            <option>1:1</option>
+            <option>3:4</option>
+            <option>9:16</option>
+          </select>
+          <label style={AUTO_LABEL_STYLE}>Jumlah hasil</label>
+          <select value={settings.img_count} onChange={(e) => upd({ img_count: num(e.target.value, 1) })} style={AUTO_INPUT_STYLE}>
+            <option value={1}>x1</option>
+            <option value={2}>x2</option>
+            <option value={3}>x3</option>
+            <option value={4}>x4</option>
+          </select>
+        </div>
+      </section>
+
+      <section>
+        <div>
+          <div className="eyebrow">DEFAULT VIDEO</div>
+          <h2>Default job video</h2>
+          <p>Dipakai bila job dari chat tidak menyebut rincian video.</p>
+          <label style={AUTO_LABEL_STYLE}>Model</label>
+          <select value={settings.vid_model} onChange={(e) => upd({ vid_model: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option>Omni 1.2 Flash</option>
+            <option>Omni 1.1 Flash</option>
+            <option>Veo 3.1 - Lite</option>
+            <option>Veo 3.1 - Fast</option>
+            <option>Veo 3.1 - Quality</option>
+          </select>
+          <label style={AUTO_LABEL_STYLE}>Rasio</label>
+          <select value={settings.vid_ratio} onChange={(e) => upd({ vid_ratio: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option>16:9</option>
+            <option>9:16</option>
+          </select>
+          <label style={AUTO_LABEL_STYLE}>Resolusi</label>
+          <select value={settings.vid_resolution} onChange={(e) => upd({ vid_resolution: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option>360p</option>
+            <option>720p</option>
+          </select>
+          <label style={AUTO_LABEL_STYLE}>Durasi (detik)</label>
+          <select value={settings.vid_duration} onChange={(e) => upd({ vid_duration: num(e.target.value, 4) })} style={AUTO_INPUT_STYLE}>
+            <option value={4}>4 dtk</option>
+            <option value={6}>6 dtk</option>
+            <option value={8}>8 dtk</option>
+            <option value={10}>10 dtk</option>
+          </select>
+          <label style={AUTO_LABEL_STYLE}>Jumlah hasil</label>
+          <select value={settings.vid_count} onChange={(e) => upd({ vid_count: num(e.target.value, 1) })} style={AUTO_INPUT_STYLE}>
+            <option value={1}>x1</option>
+            <option value={2}>x2</option>
+            <option value={3}>x3</option>
+            <option value={4}>x4</option>
+          </select>
+        </div>
+      </section>
+
+      <section>
+        <div>
+          <div className="eyebrow">TEMPO & BATAS AMAN</div>
+          <h2>Lindungi akun dari pembatasan</h2>
+          <p>
+            Jeda acak antar-job pada akun yang sama dan batas job harian per
+            akun, meniru tempo pemakaian manusia. Bawaan aman: jeda 180-480
+            detik, maks 10 job/hari/akun.
+          </p>
+          <label style={AUTO_LABEL_STYLE}>Jeda minimum antar-job (detik)</label>
+          <input type="number" min={0} value={settings.gap_min_secs} onChange={(e) => upd({ gap_min_secs: num(e.target.value, 180) })} style={AUTO_INPUT_STYLE} />
+          <label style={AUTO_LABEL_STYLE}>Jeda maksimum antar-job (detik)</label>
+          <input type="number" min={0} value={settings.gap_max_secs} onChange={(e) => upd({ gap_max_secs: num(e.target.value, 480) })} style={AUTO_INPUT_STYLE} />
+          <label style={AUTO_LABEL_STYLE}>Maks job per akun per hari</label>
+          <input type="number" min={1} value={settings.daily_cap} onChange={(e) => upd({ daily_cap: num(e.target.value, 10) })} style={AUTO_INPUT_STYLE} />
+        </div>
+      </section>
+
+      <section>
+        <div>
+          <div className="eyebrow">AKSES JARAK JAUH</div>
+          <h2>Izinkan akses via Tailscale</h2>
+          <p>
+            Untuk menjalankan otomasi dari VPS/mesin lain lewat jaringan
+            privat Tailscale. Saklar ini disimpan sekarang; pengaktifannya
+            menyusul pada tahap akses jarak jauh. Token tetap selalu wajib.
+          </p>
+          <label style={{ display: "flex", gap: "10px", alignItems: "center", marginTop: "12px" }}>
+            <input
+              type="checkbox"
+              checked={settings.tailscale_enabled}
+              onChange={(e) => upd({ tailscale_enabled: e.target.checked })}
+            />
+            <span>Izinkan via Tailscale</span>
+          </label>
+        </div>
+        <span className="badge">{settings.tailscale_enabled ? "TERSIMPAN: IZINKAN" : "MATI"}</span>
+      </section>
+
+      <section>
+        <div>
+          {error && <p className="dialog-error">{error}</p>}
+          <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+            <button className="primary" onClick={save}>
+              Simpan setelan
+            </button>
+            {saved && <span className="badge">TERSIMPAN ✓</span>}
+          </div>
+          <p>Folder hasil berlaku seketika untuk unduhan berikutnya. Default job dan tempo ditegakkan oleh worker pada tahap berikutnya.</p>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 function FlowShell({
   account,
   accounts,

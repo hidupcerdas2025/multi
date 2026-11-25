@@ -502,7 +502,11 @@ pub fn start(app: AppHandle) {
         };
         eprintln!("[akariumulti-api] listening on http://{BIND_ADDR}");
         for mut request in server.incoming_requests() {
-            let response = handle_request(&app, &token, &mut request);
+            // Token dibaca ulang dari file pada setiap request agar
+            // regenerasi token dari panel UI (automation_store)
+            // berlaku seketika tanpa restart aplikasi.
+            let current_token = read_token(&app).unwrap_or_else(|| token.clone());
+            let response = handle_request(&app, &current_token, &mut request);
             let _ = request.respond(response);
         }
     });

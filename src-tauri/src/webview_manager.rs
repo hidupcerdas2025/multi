@@ -163,19 +163,18 @@ pub fn open<R: Runtime>(
         url.parse().map_err(|_| "invalid URL")?,
     );
     // Folder unduhan bersama untuk semua akun (Tahap 2): hasil download
-    // dari WebView (mis. video dari Flow) diarahkan ke AppLocalData/flow-downloads.
-    let download_dir = app
-        .path()
-        .resolve("flow-downloads", BaseDirectory::AppLocalData)
-        .map_err(|e| e.to_string())?;
-    let _ = std::fs::create_dir_all(&download_dir);
+    // dari WebView (mis. video dari Flow) diarahkan ke folder hasil
+    // dari setelan otomasi (Tahap 5; bawaan AppLocalData/flow-downloads).
+    // Folder dihitung ulang pada SETIAP unduhan agar perubahan
+    // setelan langsung berlaku tanpa membuka ulang WebView.
+    let download_app = app.clone();
     let builder = WebviewBuilder::new(requested_label, parsed_url)
         .data_directory(profile)
         .on_download(move |_webview, event| {
             match event {
                 tauri::webview::DownloadEvent::Requested { destination, .. } => {
                     if let Some(file_name) = destination.file_name().map(|n| n.to_os_string()) {
-                        *destination = download_dir.join(file_name);
+                        *destination = crate::automation_store::downloads_dir(&download_app).join(file_name);
                     }
                     true
                 }
