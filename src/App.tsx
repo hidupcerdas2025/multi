@@ -503,6 +503,18 @@ const visible = useMemo(() => {
       setView("license")
     }
   }, [licensed, licenseChecking, view])
+  // WebView Flow hanya boleh tampil di layar Flow. Setiap kali user
+  // pindah menu, sembunyikan WebView yang sedang tampil — termasuk
+  // yang dibuka worker lewat API sesudah menjalankan job (tanpa ini,
+  // WebView hasil job tetap melayang menutupi halaman lain dan tidak
+  // bisa ditutup dari GUI karena tombol Kembali layar Flow tidak
+  // terjangkau). close_google_flow tanpa argumen menyembunyikan
+  // WebView aktif dan tidak berbuat apa-apa bila tidak ada.
+  useEffect(() => {
+    if (view !== "flow") {
+      void invoke("close_google_flow").catch(() => {})
+    }
+  }, [view])
   if (view === "flow" && active)
     return (
       <div className={`app ${fullView ? "full" : ""}`}>
