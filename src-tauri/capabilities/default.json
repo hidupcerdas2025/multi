@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default desktop permissions for Flowpilot",
   "windows": ["main"],
-  "permissions": ["core:default", "updater:default", "process:allow-restart"]
+  "permissions": ["core:default", "updater:default", "process:allow-restart", "dialog:allow-open"]
 }

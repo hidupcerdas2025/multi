@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { getVersion } from "@tauri-apps/api/app"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { invoke } from "@tauri-apps/api/core"
+import { open as openFolderDialog } from "@tauri-apps/plugin-dialog"
 import { PhysicalSize } from "@tauri-apps/api/dpi"
 import { relaunch } from "@tauri-apps/plugin-process"
 import { check, type Update } from "@tauri-apps/plugin-updater"
@@ -1391,11 +1392,13 @@ interface AutomationSettings {
   img_model: string
   img_ratio: string
   img_count: number
+  img_download_resolution: string
   vid_model: string
   vid_ratio: string
   vid_resolution: string
   vid_duration: number
   vid_count: number
+  vid_download_resolution: string
   gap_min_secs: number
   gap_max_secs: number
   daily_cap: number
@@ -1480,6 +1483,13 @@ function AutomationPage() {
       })
       .catch(() => setError("gagal menyalin token"))
   }
+  const pickFolder = () => {
+    openFolderDialog({ directory: true, multiple: false, title: "Pilih folder hasil Flow" })
+      .then((picked) => {
+        if (typeof picked === "string") upd({ downloads_dir: picked })
+      })
+      .catch((e) => setError(String(e)))
+  }
   const regen = () => {
     invoke<string>("regenerate_api_token")
       .then((t) => {
@@ -1544,6 +1554,11 @@ function AutomationPage() {
             placeholder="Contoh: D:\\Hasil Flow"
             style={AUTO_INPUT_STYLE}
           />
+          <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+            <button className="secondary" onClick={pickFolder}>
+              Pilih folder...
+            </button>
+          </div>
         </div>
       </section>
 
@@ -1572,6 +1587,11 @@ function AutomationPage() {
             <option value={2}>x2</option>
             <option value={3}>x3</option>
             <option value={4}>x4</option>
+          </select>
+          <label style={AUTO_LABEL_STYLE}>Resolusi unduhan</label>
+          <select value={settings.img_download_resolution} onChange={(e) => upd({ img_download_resolution: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option value="1K">1K (asli)</option>
+            <option value="2K">2K (ditingkatkan Flow)</option>
           </select>
         </div>
       </section>
@@ -1613,6 +1633,15 @@ function AutomationPage() {
             <option value={3}>x3</option>
             <option value={4}>x4</option>
           </select>
+          <label style={AUTO_LABEL_STYLE}>Resolusi unduhan</label>
+          <select value={settings.vid_download_resolution} onChange={(e) => upd({ vid_download_resolution: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option value="">Ukuran asli hasil generate</option>
+            <option value="270p">270p</option>
+            <option value="360p">360p</option>
+            <option value="720p">720p</option>
+            <option value="1080p">1080p (khusus akun Pro)</option>
+          </select>
+          <p>Pilihan unduhan mengikuti resolusi saat video dibuat; 1080p hanya muncul pada akun Pro, dan pilihan yang tidak tersedia akan jatuh ke ukuran asli.</p>
         </div>
       </section>
 

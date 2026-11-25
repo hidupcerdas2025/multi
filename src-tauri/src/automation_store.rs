@@ -32,6 +32,10 @@ pub struct AutomationSettings {
     pub img_ratio: String,
     #[serde(default = "default_one")]
     pub img_count: u32,
+    /// Resolusi unduhan gambar: "1K" atau "2K" (2K = Flow
+    /// meningkatkan resolusi dulu, lalu mengunduh).
+    #[serde(default = "default_img_download_resolution")]
+    pub img_download_resolution: String,
     // Default job Video.
     #[serde(default = "default_vid_model")]
     pub vid_model: String,
@@ -43,6 +47,11 @@ pub struct AutomationSettings {
     pub vid_duration: u32,
     #[serde(default = "default_one")]
     pub vid_count: u32,
+    /// Resolusi unduhan video: "" = ukuran asli hasil generate;
+    /// selain itu "270p"/"360p"/"720p"/"1080p" (1080p hanya
+    /// muncul di akun Pro; 720p dari video 360p adalah upscale).
+    #[serde(default)]
+    pub vid_download_resolution: String,
     // Tempo & batas aman (mitigasi blokir "aktivitas tidak biasa").
     #[serde(default = "default_gap_min")]
     pub gap_min_secs: u64,
@@ -70,6 +79,9 @@ fn default_vid_resolution() -> String {
 fn default_vid_duration() -> u32 {
     4
 }
+fn default_img_download_resolution() -> String {
+    "1K".to_string()
+}
 fn default_one() -> u32 {
     1
 }
@@ -91,11 +103,13 @@ impl Default for AutomationSettings {
             img_model: default_img_model(),
             img_ratio: default_img_ratio(),
             img_count: default_one(),
+            img_download_resolution: default_img_download_resolution(),
             vid_model: default_vid_model(),
             vid_ratio: default_vid_ratio(),
             vid_resolution: default_vid_resolution(),
             vid_duration: default_vid_duration(),
             vid_count: default_one(),
+            vid_download_resolution: String::new(),
             gap_min_secs: default_gap_min(),
             gap_max_secs: default_gap_max(),
             daily_cap: default_daily_cap(),
