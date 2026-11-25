@@ -347,6 +347,44 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         };
     }
 
+    // Laporan peringatan akun dari flow_script.js (Tahap 5 bagian
+    // 2b-3): skrip mendeteksi teks peringatan Flow sesudah generate
+    // dan melapor ke sini; akun langsung dikarantina agar job
+    // berikutnya untuk akun itu ditolak worker sampai user melepas.
+    if method == tiny_http::Method::Post
+        && path.starts_with("/accounts/")
+        && path.ends_with("/report-warning")
+    {
+        let account_id = path
+            .trim_start_matches("/accounts/")
+            .trim_end_matches("/report-warning")
+            .to_string();
+        if account_id.is_empty() || account_id.contains('/') {
+            return error_response(404, "account_not_found");
+        }
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(&body).unwrap_or(serde_json::json!({}));
+        let reason = parsed
+            .get("reason")
+            .and_then(|value| value.as_str())
+            .unwrap_or("account_warned")
+            .to_string();
+        let detail = parsed
+            .get("detail")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        crate::automation_store::quarantine_account(app, &account_id, &reason, &detail);
+        eprintln!("[akariumulti-api] account {account_id} quarantined: {reason} {detail}");
+        return json_response(
+            200,
+            serde_json::json!({ "status": "quarantined", "account_id": account_id }),
+        );
+    }
+
     // ---- Tahap 3: antrian job ----
 
     if method == tiny_http::Method::Post && path == "/jobs" {

@@ -392,6 +392,56 @@ fn process_job(app: &AppHandle, job: &mut Job) {
     }
 }
 
+/// Awal hari ini (waktu lokal) sebagai unix detik — batas hitung
+/// kuota harian per akun (Tahap 5 bagian 2b-2).
+fn start_of_today_unix() -> u64 {
+    let today = chrono::Local::now().date_naive();
+    match today.and_hms_opt(0, 0, 0) {
+        Some(naive) => naive
+            .and_local_timezone(chrono::Local)
+            .single()
+            .map(|dt| dt.timestamp().max(0) as u64)
+            .unwrap_or(0),
+        None => 0,
+    }
+}
+
+/// Job yang "mengonsumsi" satu generate: skripnya sudah disuntik
+/// ke halaman (atau job sedang berjalan).
+fn job_consumed(job: &Job) -> bool {
+    job.stage == "script_injected" || job.status == "done" || job.status == "running"
+}
+
+/// (jumlah job terpakai hari ini, waktu jalan terakhir) untuk akun.
+fn account_usage_today(jobs: &[Job], account_id: &str) -> (u32, u64) {
+    let start = start_of_today_unix();
+    let mut count = 0u32;
+    let mut last = 0u64;
+    for job in jobs.iter().filter(|j| j.account_id == account_id) {
+        if job_consumed(job) {
+            last = last.max(job.updated_at);
+            if job.updated_at >= start {
+                count += 1;
+            }
+        }
+    }
+    (count, last)
+}
+
+/// Angka acak dalam [min_s, max_s] dari jam sistem (cukup untuk
+/// keperluan jeda; bukan untuk kriptografi).
+fn jitter_in(min_s: u64, max_s: u64) -> u64 {
+    if max_s <= min_s {
+        return min_s;
+    }
+    let span = max_s - min_s + 1;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    min_s + (nanos % span)
+}
+
 /// Titik masuk: dipanggil sekali dari .setup() di lib.rs.
 pub fn start_worker(app: AppHandle) {
     std::thread::spawn(move || {
@@ -410,12 +460,55 @@ pub fn start_worker(app: AppHandle) {
         }
         eprintln!("[akariumulti-jobs] worker started");
         loop {
-            let next = list_jobs(&app)
-                .into_iter()
-                .find(|job| job.status == "queued");
-            match next {
+            // Pemilihan job sadar kebijakan (Tahap 5 bagian 2b-2/2b-3):
+            // - akun terkarantina -> job gagal cepat (account_quarantined)
+            // - kuota harian akun penuh -> job gagal (daily_cap_reached)
+            // - jeda acak per akun belum lewat -> job dilewati dulu,
+            //   job akun lain boleh jalan (rotasi tetap mengalir).
+            // Jeda diacak ulang pada tiap pindaian; secara statistik
+            // waktu tunggu efektif tetap di dalam rentang setelan.
+            let settings = crate::automation_store::load_settings(&app);
+            let all = list_jobs(&app);
+            let now = now_unix();
+            let mut picked: Option<Job> = None;
+            for mut job in all
+                .iter()
+                .filter(|job| job.status == "queued")
+                .cloned()
+            {
+                if crate::automation_store::is_quarantined(&app, &job.account_id) {
+                    mark(
+                        &app,
+                        &mut job,
+                        "failed",
+                        "quarantined",
+                        Some("account_quarantined".to_string()),
+                    );
+                    continue;
+                }
+                let (used_today, last_run) = account_usage_today(&all, &job.account_id);
+                if settings.daily_cap > 0 && used_today >= settings.daily_cap {
+                    mark(
+                        &app,
+                        &mut job,
+                        "failed",
+                        "daily_cap",
+                        Some("daily_cap_reached".to_string()),
+                    );
+                    continue;
+                }
+                if last_run > 0 {
+                    let gap = jitter_in(settings.gap_min_secs, settings.gap_max_secs);
+                    if now < last_run.saturating_add(gap) {
+                        continue;
+                    }
+                }
+                picked = Some(job);
+                break;
+            }
+            match picked {
                 Some(mut job) => process_job(&app, &mut job),
-                None => std::thread::sleep(Duration::from_secs(1)),
+                None => std::thread::sleep(Duration::from_secs(5)),
             }
         }
     });

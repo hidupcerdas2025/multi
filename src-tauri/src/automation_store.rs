@@ -11,7 +11,11 @@
 // load_settings — file tidak ada/korup = nilai bawaan.
 // ============================================================
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tauri::{path::BaseDirectory, AppHandle, Manager, Runtime};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -204,4 +208,118 @@ pub fn regenerate_api_token<R: Runtime>(app: AppHandle<R>) -> Result<String, Str
     let token = uuid::Uuid::new_v4().to_string();
     fs::write(&file, &token).map_err(|e| e.to_string())?;
     Ok(token)
+}
+
+// ============================================================
+// Karantina akun (Tahap 5 bagian 2b-3)
+//
+// Akun yang terdeteksi diperingatkan Flow (skrip melapor lewat
+// POST /accounts/{id}/report-warning) dicatat di
+// AppLocalData/automation-quarantine.json. Worker jobs menolak
+// menjalankan job untuk akun terkarantina (gagal cepat dengan
+// error "account_quarantined") sampai user melepasnya dari panel.
+// ============================================================
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct QuarantineEntry {
+    pub account_id: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub at: u64,
+}
+
+fn quarantine_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .resolve("automation-quarantine.json", BaseDirectory::AppLocalData)
+        .map_err(|e| e.to_string())
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Daftar akun terkarantina; file tidak ada/korup = daftar kosong.
+pub fn load_quarantine<R: Runtime>(app: &AppHandle<R>) -> Vec<QuarantineEntry> {
+    let Ok(file) = quarantine_path(app) else {
+        return Vec::new();
+    };
+    match fs::read_to_string(&file) {
+        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn save_quarantine<R: Runtime>(
+    app: &AppHandle<R>,
+    entries: &[QuarantineEntry],
+) -> Result<(), String> {
+    let file = quarantine_path(app)?;
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_file = file.with_extension("tmp");
+    fs::write(
+        &tmp_file,
+        serde_json::to_vec(entries).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::rename(tmp_file, file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn is_quarantined<R: Runtime>(app: &AppHandle<R>, account_id: &str) -> bool {
+    load_quarantine(app)
+        .iter()
+        .any(|entry| entry.account_id == account_id)
+}
+
+/// Catat akun sebagai terkarantina (menimpa catatan lama akun itu).
+pub fn quarantine_account<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: &str,
+    reason: &str,
+    detail: &str,
+) {
+    let mut entries = load_quarantine(app);
+    entries.retain(|entry| entry.account_id != account_id);
+    entries.push(QuarantineEntry {
+        account_id: account_id.to_string(),
+        reason: reason.to_string(),
+        detail: detail.to_string(),
+        at: now_unix(),
+    });
+    let _ = save_quarantine(app, &entries);
+}
+
+/// Lepas karantina satu akun. True bila memang tadinya terkarantina.
+pub fn release_quarantine<R: Runtime>(app: &AppHandle<R>, account_id: &str) -> bool {
+    let mut entries = load_quarantine(app);
+    let before = entries.len();
+    entries.retain(|entry| entry.account_id != account_id);
+    if entries.len() == before {
+        return false;
+    }
+    let _ = save_quarantine(app, &entries);
+    true
+}
+
+#[tauri::command]
+pub fn get_quarantine_list<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<Vec<QuarantineEntry>, String> {
+    Ok(load_quarantine(&app))
+}
+
+#[tauri::command]
+pub fn release_account_quarantine<R: Runtime>(
+    app: AppHandle<R>,
+    account_id: String,
+) -> Result<bool, String> {
+    Ok(release_quarantine(&app, &account_id))
 }
