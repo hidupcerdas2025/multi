@@ -6,6 +6,12 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.8 (2026-11-25): DETEKSI PERINGATAN AKUN — skrip mengawasi teks
+// peringatan Flow ("aktivitas yang tidak biasa" / "unusual
+// activity") sebelum generate dan selama menunggu hasil; bila
+// muncul, skrip melapor ke POST /accounts/{id}/report-warning
+// (akun dikarantina di server, job berikutnya ditolak worker)
+// lalu berhenti dengan error account_warned.
 // v2.7 (2026-11-25): target unduhan DIBATASI sebanyak count job dan
 // potret awal menunggu jumlah kartu stabil. Sebab: job count=1 malam
 // 2026-11-25 ikut mengunduh gambar manual user yang dibuat tepat
@@ -84,6 +90,37 @@
       document.body.appendChild(x);
       x.click();
     } catch (e) { /* abaikan */ }
+  }
+  // Deteksi peringatan akun (v2.8): pola teks peringatan Flow yang
+  // terbukti muncul 2026-11-24 saat akun Hajanzutis dibatasi.
+  var WARN_PATTERNS = ['aktivitas yang tidak biasa', 'unusual activity'];
+  function warningSnippet() {
+    var t = (document.body && document.body.innerText) || '';
+    var low = t.toLowerCase();
+    for (var wi = 0; wi < WARN_PATTERNS.length; wi++) {
+      var ix = low.indexOf(WARN_PATTERNS[wi]);
+      if (ix >= 0) return t.slice(Math.max(0, ix - 30), ix + 90).replace(/\s+/g, ' ').trim();
+    }
+    return null;
+  }
+  async function reportWarning(snippet) {
+    log('PERINGATAN AKUN terdeteksi: ' + snippet);
+    try {
+      await fetch(J.api_base + '/accounts/' + J.account_id + '/report-warning', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + J.api_token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'account_warned', detail: snippet })
+      });
+      log('laporan peringatan terkirim ke API - akun dikarantina di server');
+    } catch (e) {
+      log('gagal melapor peringatan: ' + e.message);
+    }
+  }
+  async function abortIfWarned(where) {
+    var snip = warningSnippet();
+    if (!snip) return;
+    await reportWarning(snip + ' [' + where + ']');
+    throw new Error('account_warned: ' + snip);
   }
   async function trustedClick(el) {
     if (!J.api_token || !J.api_base || !J.account_id) {
@@ -549,6 +586,9 @@
       });
       log('potret awal (' + beforeCards.length + ' kartu): ' + beforeCards.map(function (c) { return c.title; }).join(' | ') + ' video=' + document.querySelectorAll('video').length);
 
+      // Peringatan yang sudah menggantung di halaman (sisa percobaan
+      // sebelumnya) = jangan bakar percobaan baru; lapor & berhenti.
+      await abortIfWarned('sebelum generate');
       var gen = await waitFor(function () {
         var g = byAria('Mulai pembuatan');
         return g && !g.disabled ? g : null;
@@ -610,6 +650,9 @@
       var doneQuiet = 0;
       while (Date.now() < deadline && !downloaded) {
         await sleep(4000);
+        // Peringatan bisa muncul kapan saja selama menunggu (itulah
+        // pola kejadian 2026-11-24: generate ditolak dengan pesan).
+        await abortIfWarned('saat menunggu hasil');
         var pctNow = (document.body.innerText || '').match(/\d{1,3}\s?%/g);
         if (pctNow) {
           if (!seenPct) log('progres persen muncul: ' + pctNow.join(','));

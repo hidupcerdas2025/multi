@@ -185,6 +185,8 @@ pub fn run() {
             automation_store::save_automation_settings,
             automation_store::get_api_token,
             automation_store::regenerate_api_token,
+            automation_store::get_quarantine_list,
+            automation_store::release_account_quarantine,
             service_store::load_services, // <--- Tambahkan baris ini
             service_store::save_services  // <--- Tambahkan baris ini
         ])
