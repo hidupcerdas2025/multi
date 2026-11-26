@@ -6,6 +6,15 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.9 (2026-11-26): DURASI SLIDER OMNI 1.2 FLASH — model itu tidak
+// punya radio durasi; durasinya slider input[type=range] aria-label
+// "Durasi" (Angular Material). Dipetakan live di akun biasa Gisanvutin:
+// indeks 0..7 = 3..10 dtk (setter native + event input/change terbukti
+// menggerakkan tampilan "N Dtk"). Akun Pro rentangnya 3..15 dtk (info
+// user), jadi setDuration TIDAK memakai rumus indeks: ia menggeser
+// slider selangkah demi selangkah dan berhenti saat teks tampilan
+// sama dengan durasi job (kalibrasi dari tampilan, aman beda kelas
+// akun). Model lama (Omni 1.1, Veo) tetap jalur radio seperti biasa.
 // v2.8 (2026-11-25): DETEKSI PERINGATAN AKUN — skrip mengawasi teks
 // peringatan Flow ("aktivitas yang tidak biasa" / "unusual
 // activity") sebelum generate dan selama menunggu hasil; bila
@@ -205,6 +214,46 @@
     r.click();
     await jsleep(600, 1400);
   }
+  // Teks tampilan durasi di panel ("4 Dtk") sebagai angka, atau null.
+  function durationDisplay() {
+    var found = null;
+    [...document.querySelectorAll('div, span, p, label')].forEach(function (el) {
+      if (found !== null || el.children.length > 0) return;
+      var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      var m = /^(\d+)\s*Dtk$/i.exec(t);
+      if (m) found = parseInt(m[1], 10);
+    });
+    return found;
+  }
+  async function setDuration(dur) {
+    // Jalur radio dulu (Omni 1.1 / Veo memang punya radio durasi).
+    if (radioChecked(dur + ' dtk')) return;
+    if (radioByText(dur + ' dtk')) {
+      await pickRadio(dur + ' dtk', 'durasi ' + dur + ' dtk');
+      return;
+    }
+    // Jalur slider (Omni 1.2 Flash): kalibrasi dari teks tampilan.
+    var slider = document.querySelector('input[type="range"][aria-label="Durasi"]');
+    if (!slider) {
+      // Bukan radio, bukan slider: biar pesan error lama yang bicara.
+      await pickRadio(dur + ' dtk', 'durasi ' + dur + ' dtk');
+      return;
+    }
+    if (durationDisplay() === dur) { log('durasi slider sudah ' + dur + ' dtk'); return; }
+    var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    var min = parseInt(slider.min, 10), max = parseInt(slider.max, 10);
+    var seen = [];
+    for (var i = min; i <= max; i++) {
+      setter.call(slider, String(i));
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+      await jsleep(500, 800);
+      var d = durationDisplay();
+      if (d !== null && seen.indexOf(d) < 0) seen.push(d);
+      if (d === dur) { log('durasi slider diatur: indeks ' + i + ' = ' + dur + ' dtk'); return; }
+    }
+    throw new Error('durasi ' + dur + ' dtk tidak tersedia di slider akun ini (pilihan: ' + seen.join(', ') + ' dtk)');
+  }
   async function pickModel(name) {
     if (!name) return;
     var btn = byAria('rangkaian model');
@@ -396,7 +445,7 @@
       // flow-dump36: resolusi "360p"/"720p", durasi "4 dtk".."10 dtk",
       // jumlah "x1".."x4"). Kosong/0 = ikuti sisa setelan panel.
       if (isVideo && J.resolution) await pickRadio(J.resolution, 'resolusi ' + J.resolution);
-      if (isVideo && J.duration) await pickRadio(J.duration + ' dtk', 'durasi ' + J.duration + ' dtk');
+      if (isVideo && J.duration) await setDuration(J.duration);
       if (J.count) await pickRadio('x' + J.count, 'jumlah x' + J.count);
       var s2 = byAria('Pemicu setelan');
       if (s2) { s2.click(); await sleep(500); }
