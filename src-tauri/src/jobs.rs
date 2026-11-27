@@ -486,6 +486,20 @@ pub fn start_worker(app: AppHandle) {
                     );
                     continue;
                 }
+                if let Some(status) =
+                    crate::automation_store::warmup_status(&app, &job.account_id)
+                {
+                    if status != "ready" {
+                        mark(
+                            &app,
+                            &mut job,
+                            "failed",
+                            "warmup",
+                            Some("account_not_ready".to_string()),
+                        );
+                        continue;
+                    }
+                }
                 let (used_today, last_run) = account_usage_today(&all, &job.account_id);
                 if settings.daily_cap > 0 && used_today >= settings.daily_cap {
                     mark(

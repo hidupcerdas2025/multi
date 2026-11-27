@@ -2,8 +2,12 @@
 // API Server lokal (Tahap 1) — AkariuMulti
 //
 // Server HTTP kecil berbasis tiny_http, jalan di thread std
-// terpisah, HANYA mendengarkan di 127.0.0.1:8765 (tidak pernah
-// 0.0.0.0). Akses dari perangkat lain hanya lewat Tailscale.
+// terpisah. Bawaan: HANYA mendengarkan di 127.0.0.1:8765. Bila
+// toggle Tailscale di panel Otomasi AI aktif (tailscale_enabled),
+// server mendengarkan di semua antarmuka (0.0.0.0:8765) agar bisa
+// dijangkau lewat jaringan Tailscale pemilik; token tetap wajib
+// di semua endpoint selain /health pada kedua mode. Perubahan
+// toggle berlaku sesudah aplikasi dimulai ulang.
 //
 // Endpoint Tahap 1:
 //   GET  /health               -> tanpa token
@@ -35,6 +39,7 @@ use crate::license_store;
 use crate::webview_manager;
 
 const BIND_ADDR: &str = "127.0.0.1:8765";
+const BIND_ADDR_ALL: &str = "0.0.0.0:8765";
 const APP_VERSION: &str = "2.4.0";
 const DEFAULT_ACCOUNT_URL: &str = "https://flow.google";
 
@@ -572,14 +577,19 @@ pub fn start(app: AppHandle) {
                 return;
             }
         };
-        let server = match tiny_http::Server::http(BIND_ADDR) {
+        // Mode Tailscale dibaca sekali saat mulai dari setelan panel:
+        // aktif = dengarkan di semua antarmuka agar alamat Tailscale
+        // mesin ini bisa menjangkau API (token tetap wajib).
+        let tailscale_on = crate::automation_store::load_settings(&app).tailscale_enabled;
+        let bind_addr = if tailscale_on { BIND_ADDR_ALL } else { BIND_ADDR };
+        let server = match tiny_http::Server::http(bind_addr) {
             Ok(server) => server,
             Err(error) => {
-                eprintln!("[akariumulti-api] failed to bind {BIND_ADDR}: {error:?}");
+                eprintln!("[akariumulti-api] failed to bind {bind_addr}: {error:?}");
                 return;
             }
         };
-        eprintln!("[akariumulti-api] listening on http://{BIND_ADDR}");
+        eprintln!("[akariumulti-api] listening on http://{bind_addr} (tailscale={tailscale_on})");
         for mut request in server.incoming_requests() {
             // Token dibaca ulang dari file pada setiap request agar
             // regenerasi token dari panel UI (automation_store)

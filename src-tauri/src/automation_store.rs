@@ -323,3 +323,103 @@ pub fn release_account_quarantine<R: Runtime>(
 ) -> Result<bool, String> {
     Ok(release_quarantine(&app, &account_id))
 }
+
+// ============================================================
+// Status pemanasan akun Flow (paket UI 2026-11-27)
+//
+// Akun Flow baru tidak boleh langsung dipakai otomasi: akun yang
+// aktivitas pertamanya otomasi terbukti kena peringatan
+// "aktivitas yang tidak biasa" (2026-11-26). Status per akun
+// disimpan di AppLocalData/automation-warmup.json:
+// "new" | "warming" | "cooldown". Akun TANPA catatan dianggap
+// "ready" (siap) — akun lama yang sudah terpercaya tidak berubah
+// perilakunya. Menandai "ready" menghapus catatan akun itu.
+// Worker jobs menolak job untuk akun berstatus bukan ready
+// (gagal cepat "account_not_ready") sampai user menandainya
+// Ready dari halaman Google Flow Accounts.
+// ============================================================
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct WarmupEntry {
+    pub account_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub at: u64,
+}
+
+fn warmup_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .resolve("automation-warmup.json", BaseDirectory::AppLocalData)
+        .map_err(|e| e.to_string())
+}
+
+/// Daftar status pemanasan; file tidak ada/korup = daftar kosong.
+pub fn load_warmup<R: Runtime>(app: &AppHandle<R>) -> Vec<WarmupEntry> {
+    let Ok(file) = warmup_path(app) else {
+        return Vec::new();
+    };
+    match fs::read_to_string(&file) {
+        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn save_warmup<R: Runtime>(app: &AppHandle<R>, entries: &[WarmupEntry]) -> Result<(), String> {
+    let file = warmup_path(app)?;
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_file = file.with_extension("tmp");
+    fs::write(
+        &tmp_file,
+        serde_json::to_vec(entries).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::rename(tmp_file, file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Status pemanasan satu akun; None = tidak tercatat = siap.
+pub fn warmup_status<R: Runtime>(app: &AppHandle<R>, account_id: &str) -> Option<String> {
+    load_warmup(app)
+        .into_iter()
+        .find(|entry| entry.account_id == account_id)
+        .map(|entry| entry.status)
+}
+
+/// Tetapkan status pemanasan. "ready" menghapus catatan (akun
+/// kembali ke bawaan siap); status lain menimpa/menambah catatan.
+pub fn set_warmup<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: &str,
+    status: &str,
+) -> Result<(), String> {
+    if !matches!(status, "new" | "warming" | "cooldown" | "ready") {
+        return Err(format!("status pemanasan tidak dikenal: {status}"));
+    }
+    let mut entries = load_warmup(app);
+    entries.retain(|entry| entry.account_id != account_id);
+    if status != "ready" {
+        entries.push(WarmupEntry {
+            account_id: account_id.to_string(),
+            status: status.to_string(),
+            at: now_unix(),
+        });
+    }
+    save_warmup(app, &entries)
+}
+
+#[tauri::command]
+pub fn get_warmup_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<WarmupEntry>, String> {
+    Ok(load_warmup(&app))
+}
+
+#[tauri::command]
+pub fn set_account_warmup<R: Runtime>(
+    app: AppHandle<R>,
+    account_id: String,
+    status: String,
+) -> Result<(), String> {
+    set_warmup(&app, &account_id, &status)
+}
