@@ -6,6 +6,73 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.16 (2026-11-27): BANNER HANYA MODE DEBUG. TERBUKTI LIVE
+// 2026-11-27: banner sisa job lama terhapus saat job mulai, tanpa
+// banner selama job berjalan, rantai generate sampai unduh utuh.
+// Banner besar di atas halaman Flow adalah jejak paling kasar di halaman
+// (teks peringatan Flow sendiri menyebut "ekstensi browser yang mengubah
+// halaman"). Produksi kini TANPA banner: semua status tetap tercatat di
+// file akariu-log yang diunduh tiap job. Debug: prompt diawali 'DEBUG:'
+// (awalan dibuang sebelum prompt diisi, seperti 'OBS:') atau job membawa
+// J.debug_banner = true. Semua pemanggilan banner() tidak diubah -
+// fungsi banner() sendiri yang diam bila SHOW_BANNER mati.
+// v2.13 (2026-11-26): PENARGETAN UNDUH DIPERKETAT dari log batch malam
+// yang sama. Job video-01 LULUS penuh (urutan benar, mp4 terunduh),
+// tapi job video-02: video tidak pernah muncul di galeri (persen
+// hilang, diduga generate gagal di sisi Flow) dan pemburu unduh malah
+// menargetkan kartu BAHAN + tombol 'Hapus', karena potret awal membaca
+// 0 kartu (virtualisasi) sehingga daftar kecualikan kosong. Kini:
+// (1) nama file masukan job + 'Hapus'/'Delete' selalu dikecualikan
+// dari target unduh di semua jalur, (2) uji judul-kalimat memakai
+// judul sesudah awalan ikon dibuang (kartu hantu 'videocam Video'
+// lolos di v2.12 dan membuang 2 percobaan), (3) fallback grid disaring
+// dengan pengecualian yang sama, (4) bila 2 menit sesudah fase unduh
+// mulai tidak ada kartu hasil sama sekali, skrip berhenti dengan
+// error 'hasil tidak muncul' alih-alih memburu kartu lain.
+// v2.15 (2026-11-26): MODE UJI UPLOAD - prompt berawalan 'UJIUPLOAD:'
+// menghentikan skrip sesudah tempel terverifikasi + log susunan
+// komposer, tanpa mengisi prompt dan tanpa generate (tanpa bakar
+// kredit). Dipakai untuk uji tempel bertahap di akun/proyek baru.
+// v2.14 (2026-11-26): LOG SUSUNAN KOMPOSER - sesudah bahan terverifikasi
+// tertempel, skrip mencatat susunan akhir chip bahan di komposer
+// (kiri -> kanan, dicocokkan lewat src gambar yang ditangkap saat
+// berkas dipilih di picker). Latar: user melihat susunan '04 dulu lalu
+// 1 2 3' pada job video-02; pengukuran terkendali di Ijanzahan malam
+// yang sama membuktikan susunan chip komposer SAMA PERSIS dengan
+// urutan tempel (galeri memang terbalik - terbaru dulu - tapi itu
+// bukan penomoran referensi). Log ini membuktikan susunan di tiap job.
+// v2.12 (2026-11-26): LANGKAH UNDUH DIAMANKAN — pada uji proyek baru
+// malam 2026-11-26, unduhan yang mendarat adalah ZIP PROYEK berisi
+// semua media (4 bahan + video) dan tawaran unduh proyek berulang
+// terus: pencari item menu "Download" memindai seluruh dokumen dan
+// diduga mengenai item unduh level-proyek; submenu resolusi tak
+// pernah muncul sehingga kartu tak ditandai terunduh dan loop
+// mengulang klik yang sama sampai batas 8 menit. Kini: (1) item menu
+// dicari hanya di antara item yang BARU muncul sesudah klik menu
+// kartu (potret sebelum/sesudah), (2) item yang mengandung kata
+// "proyek"/"project" DILARANG diklik, (3) percobaan unduh per kartu
+// maks 2x — sesudah itu, bila belum ada yang terunduh, skrip berhenti
+// dengan error jelas (unduh manual) alih-alih berputar 8 menit.
+// v2.11 (2026-11-26): SELEKSI PICKER DIVERIFIKASI + KLIK ULANG — pada
+// uji ulang v2.10, klik skrip pada berkas ke-4 tidak menyeleksi aset
+// (tombol "Tambahkan ke perintah" tidak pernah aktif, timeout 15 dtk),
+// padahal klik manual user pada aset yang sama langsung berhasil dan
+// Flow TIDAK membatasi bahan di 3 (gambar ke-4 tertempel manual di
+// Omni 1.2 mode Bahan). Sebab paling cocok: elemen opsi basi/tertimpa
+// render ulang daftar picker sesudah penambahan sebelumnya.
+// selectAndAdd kini: cari elemen SEGAR tiap percobaan, scrollIntoView,
+// klik, lalu tunggu tombol Tambahkan aktif sebagai bukti seleksi;
+// gagal -> ulangi (maks 3x) sebelum menyerah dengan error jelas.
+// v2.10 (2026-11-26): SIKLUS TAMBAH PER BERKAS DI PICKER — versi lama
+// memilih semua berkas dulu baru sekali klik "Tambahkan ke perintah";
+// picker Flow ternyata SELEKSI-TUNGGAL (klik berikutnya menggantikan
+// pilihan sebelumnya), jadi pada job multi-gambar hanya gambar
+// TERAKHIR yang tertempel (terbukti live pada uji batch pertama:
+// 4 gambar terunggah, hanya ke-4 yang masuk komposer, video tetap
+// terbuat dari 1 gambar). uploadViaPicker kini: satu siklus penuh
+// per berkas (buka picker -> pilih/unggah -> Tambahkan -> verifikasi
+// jumlah gambar komposer bertambah 1) dan job berhenti sebelum
+// generate bila ada berkas yang tidak tertempel.
 // v2.9 (2026-11-26): DURASI SLIDER OMNI 1.2 FLASH — model itu tidak
 // punya radio durasi; durasinya slider input[type=range] aria-label
 // "Durasi" (Angular Material). Dipetakan live di akun biasa Gisanvutin:
@@ -75,7 +142,22 @@
   if (window.__akariuStartedFor === J.id) return;
   window.__akariuStartedFor = J.id;
 
+  // v2.16: banner hanya bila mode debug diminta. Produksi = tanpa banner.
+  // 'DEBUG:' dibuang dari prompt di sini agar UJIUPLOAD:/OBS: yang
+  // mengikutinya tetap dikenali, dan prompt bersih saat diisi ke Flow.
+  var SHOW_BANNER = (J.debug_banner === true) || ((J.prompt || '').indexOf('DEBUG:') === 0);
+  if ((J.prompt || '').indexOf('DEBUG:') === 0) J.prompt = (J.prompt || '').slice(6).trim();
+  // v2.16: mode produksi juga menghapus banner sisa job sebelumnya
+  // dari halaman. Elemen #akariu-banner tidak pernah dibersihkan
+  // oleh versi lama, jadi tanpa ini halaman membawa jejak banner
+  // selamanya (dan terlihat seperti banner masih aktif).
+  if (!SHOW_BANNER) {
+    var staleBanner = document.getElementById('akariu-banner');
+    if (staleBanner) staleBanner.remove();
+  }
+
   function banner(text, ok) {
+    if (!SHOW_BANNER) return;
     var d = document.getElementById('akariu-banner');
     if (!d) {
       d = document.createElement('div');
@@ -340,52 +422,122 @@
       }
     }, true);
   }
+  function addBtnEnabled() {
+    var a = [...document.querySelectorAll('button')].find(function (e) {
+      return ctext(e).indexOf('Tambahkan ke perintah') === 0;
+    });
+    return a && !a.disabled ? a : null;
+  }
+  // Klik opsi picker sampai BENAR-BENAR terseleksi (v2.11). Bukti
+  // seleksi = tombol "Tambahkan ke perintah" menjadi aktif. Elemen
+  // dicari ulang segar tiap percobaan karena daftar picker ter-render
+  // ulang sesudah tiap penambahan (elemen lama bisa basi/meleset).
+  async function selectAndAdd(getEl, name) {
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      var el = getEl();
+      if (!el) throw new Error('aset tidak ditemukan di picker: ' + name);
+      try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
+      await sleep(300);
+      el.click();
+      var add = await waitFor(function () { return addBtnEnabled(); }, 4000, 'Tambahkan aktif percobaan ' + attempt).catch(function (e) { return null; });
+      if (add) {
+        add.click();
+        log('Tambahkan ke perintah diklik untuk: ' + name + (attempt > 1 ? ' (percobaan ke-' + attempt + ')' : ''));
+        await sleep(1200);
+        return;
+      }
+      log('klik belum menyeleksi ' + name + ' (percobaan ' + attempt + ') - cari ulang elemen');
+    }
+    throw new Error('aset tidak terseleksi sesudah 3x klik: ' + name);
+  }
+  var assetSrcByName = {};
+  function noteAssetSrc(optEl, name) {
+    try {
+      var im = optEl && optEl.querySelector ? optEl.querySelector('img') : null;
+      var s = im ? (im.src || im.currentSrc || '') : '';
+      if (s) assetSrcByName[name] = s;
+    } catch (e) {}
+  }
+  // v2.14: catat SUSUNAN AKHIR chip bahan di komposer (kiri -> kanan).
+  // Penomoran referensi Flow mengikuti susunan komposer ini. Pada
+  // pengukuran terkendali di Ijanzahan (2026-11-26) susunan chip
+  // terbukti SAMA PERSIS dengan urutan tempel (chip dicocokkan lewat
+  // src gambar terhadap kartu galeri), jadi log ini menjaga buktinya
+  // di setiap job sesudahnya. Diagnostik saja: tidak pernah melempar.
+  function logComposerOrder() {
+    try {
+      var chips = [...document.querySelectorAll('img')].filter(function (im) {
+        return (im.alt || '') === 'Gambar bahan';
+      });
+      chips.sort(function (a, b) {
+        return a.getBoundingClientRect().x - b.getBoundingClientRect().x;
+      });
+      var srcs = chips.length > 0 ? chips.map(function (im) { return im.src || im.currentSrc || ''; }) : composerImgs();
+      var names = srcs.map(function (s) {
+        var hit = Object.keys(assetSrcByName).find(function (k) { return assetSrcByName[k] === s; });
+        return hit || ('src:' + (s || '').slice(-12));
+      });
+      log('susunan komposer (kiri->kanan): ' + names.join(' | '));
+    } catch (e) {
+      log('susunan komposer tidak terbaca: ' + e.message);
+    }
+  }
   async function uploadViaPicker(openPickerEl, fileDatas) {
-    openPickerEl.click();
-    await sleep(1500);
+    // v2.10: satu siklus penuh per berkas. Picker Flow seleksi-tunggal:
+    // memilih berkas berikutnya menggantikan pilihan sebelumnya, jadi
+    // "Tambahkan ke perintah" harus diklik untuk SETIAP berkas selagi
+    // ia terpilih, bukan sekali di akhir untuk semua.
+    var startCount = composerImgs().length;
     for (var fi = 0; fi < fileDatas.length; fi++) {
       var fd = fileDatas[fi];
+      if (pickerOptions().length === 0) {
+        openPickerEl.click();
+        await sleep(1500);
+      }
       var existing = findOptionFor(fd.name);
       if (existing) {
         log('aset sudah ada, dipakai ulang: ' + ctext(existing));
-        existing.click();
-        await sleep(800);
-        continue;
+        noteAssetSrc(existing, fd.name);
+        await selectAndAdd(function () { return findOptionFor(fd.name); }, fd.name);
+      } else {
+        var beforeKeys = pickerOptions().map(function (e) { return ctext(e); });
+        var upBtn = await waitFor(function () {
+          return [...document.querySelectorAll('button')].find(function (e) {
+            return ctext(e).includes('Upload media');
+          });
+        }, 10000, 'tombol Upload media');
+        installFileDialogGuard();
+        upBtn.click();
+        var input = await waitFor(function () {
+          return document.querySelector('input[type="file"]');
+        }, 10000, 'input file');
+        setInputFiles(input, [fileFromData(fd)]);
+        log('file dikirim ke input: ' + fd.name + ' - menunggu aset muncul');
+        var newOpt = await waitFor(function () {
+          var now = pickerOptions();
+          var byName = findOptionFor(fd.name, now);
+          if (byName && ctext(byName).indexOf('Mengupload') < 0) return byName;
+          return now.find(function (e) {
+            return beforeKeys.indexOf(ctext(e)) < 0 && ctext(e).indexOf('Mengupload') < 0;
+          }) || null;
+        }, 60000, 'aset hasil unggahan muncul: ' + fd.name);
+        log('aset unggahan muncul: ' + ctext(newOpt));
+        noteAssetSrc(newOpt, fd.name);
+        await selectAndAdd(function () {
+          var f = findOptionFor(fd.name);
+          if (f && ctext(f).indexOf('Mengupload') < 0) return f;
+          return newOpt;
+        }, fd.name);
       }
-      var beforeKeys = pickerOptions().map(function (e) { return ctext(e); });
-      var upBtn = await waitFor(function () {
-        return [...document.querySelectorAll('button')].find(function (e) {
-          return ctext(e).includes('Upload media');
-        });
-      }, 10000, 'tombol Upload media');
-      installFileDialogGuard();
-      upBtn.click();
-      var input = await waitFor(function () {
-        return document.querySelector('input[type="file"]');
-      }, 10000, 'input file');
-      setInputFiles(input, [fileFromData(fd)]);
-      log('file dikirim ke input: ' + fd.name + ' - menunggu aset muncul');
-      var newOpt = await waitFor(function () {
-        var now = pickerOptions();
-        var byName = findOptionFor(fd.name, now);
-        if (byName && ctext(byName).indexOf('Mengupload') < 0) return byName;
-        return now.find(function (e) {
-          return beforeKeys.indexOf(ctext(e)) < 0 && ctext(e).indexOf('Mengupload') < 0;
-        }) || null;
-      }, 60000, 'aset hasil unggahan muncul: ' + fd.name);
-      log('aset unggahan muncul: ' + ctext(newOpt));
-      newOpt.click();
-      await sleep(800);
+      // Verifikasi per berkas (mode frame dikecualikan: verifikasinya
+      // tetap di pemanggil seperti versi terbukti sebelumnya).
+      if (J.mode !== 'frames_to_video') {
+        await waitFor(function () {
+          return composerImgs().length >= startCount + fi + 1 ? true : null;
+        }, 15000, 'gambar tertempel di komposer: ' + fd.name);
+      }
+      log('tertempel di komposer (' + (fi + 1) + '/' + fileDatas.length + '): ' + fd.name);
     }
-    var add = await waitFor(function () {
-      var a = [...document.querySelectorAll('button')].find(function (e) {
-        return ctext(e).indexOf('Tambahkan ke perintah') === 0;
-      });
-      return a && !a.disabled ? a : null;
-    }, 15000, 'tombol Tambahkan ke perintah aktif');
-    add.click();
-    log('Tambahkan ke perintah diklik');
-    await sleep(1200);
   }
   // Gambar-gambar di wilayah komposer (leluhur kotak prompt) — bahan
   // yang tertempel (chip bahan / isi slot frame) muncul di sini.
@@ -408,6 +560,12 @@
   (async function run() {
     try {
       banner('JOB ' + J.id.slice(0, 8) + ' mulai - ' + J.mode);
+      // v2.15: mode UJI UPLOAD - prompt berawalan 'UJIUPLOAD:' membuat
+      // skrip berhenti sesudah tempel terverifikasi + log susunan
+      // komposer, TANPA mengisi prompt dan TANPA generate (tanpa bakar
+      // kredit). Untuk uji tempel di akun/proyek baru sebelum produksi.
+      var STOP_AFTER_UPLOAD = (J.prompt || '').indexOf('UJIUPLOAD:') === 0;
+      if (STOP_AFTER_UPLOAD) log('mode UJI UPLOAD aktif: berhenti sesudah tempel, tanpa generate');
       // 1) Pastikan sudah di dalam proyek (ada kotak prompt). Alur masuk:
       // landing -> klik "Create with Google Flow" -> daftar proyek di
       // flow.google.com/ -> klik tautan proyek pertama (terakhir diubah).
@@ -478,6 +636,13 @@
           throw new Error('upload tidak terverifikasi tertempel di komposer - job dihentikan sebelum generate');
         }
         log('upload terverifikasi: gambar tertempel di komposer');
+        logComposerOrder();
+      }
+      if (STOP_AFTER_UPLOAD) {
+        log('MODE UJI UPLOAD: prompt & generate dilewati - job berhenti di sini (tanpa bakar kredit)');
+        saveLog();
+        banner('JOB ' + J.id.slice(0, 8) + ' UJI UPLOAD selesai - periksa log susunan komposer', true);
+        return;
       }
 
       // 5) Isi prompt (awalan "OBS:" mengaktifkan mode observasi, dibuang)
@@ -566,7 +731,8 @@
         for (var i = 0; i < btns.length; i++) {
           var tx = canonText(btns[i]);
           if (!tx || beforeTexts[tx]) continue;
-          if (tx.length < 10 || tx.indexOf(' ') < 0) continue;
+          var bareTx = tx.replace(/^(play_circle|videocam|movie|image)\s+/, '');
+          if (bareTx.length < 10 || bareTx.indexOf(' ') < 0) continue;
           if (CHROME[tx] || tx.indexOf('Ciutkan') >= 0) continue;
           var opt = null;
           for (var k = i - 1; k >= Math.max(0, i - 3) && !opt; k--) {
@@ -586,7 +752,8 @@
         for (var i = 0; i < btns.length; i++) {
           var tx = canonText(btns[i]);
           if (!tx || beforeTexts[tx]) continue;
-          if (tx.length < 10 || tx.indexOf(' ') < 0) continue;
+          var bareTx = tx.replace(/^(play_circle|videocam|movie|image)\s+/, '');
+          if (bareTx.length < 10 || bareTx.indexOf(' ') < 0) continue;
           if (CHROME[tx] || tx.indexOf('Ciutkan') >= 0) continue;
           var opt = null;
           for (var k = i - 1; k >= Math.max(0, i - 3) && !opt; k--) {
@@ -633,6 +800,13 @@
         var t = canonText(b);
         if (t) beforeTexts[t] = true;
       });
+      // v2.13: nama file masukan job ini + label tombol UI tidak pernah
+      // boleh jadi target unduh, walau potret awal gagal membacanya.
+      var excludeTitles = {};
+      (J.files_data || []).forEach(function (f) { excludeTitles[f.name] = true; });
+      excludeTitles['Hapus'] = true;
+      excludeTitles['Delete'] = true;
+      Object.keys(excludeTitles).forEach(function (t) { beforeTitles[t] = true; beforeTexts[t] = true; });
       log('potret awal (' + beforeCards.length + ' kartu): ' + beforeCards.map(function (c) { return c.title; }).join(' | ') + ' video=' + document.querySelectorAll('video').length);
 
       // Peringatan yang sudah menggantung di halaman (sisa percobaan
@@ -696,6 +870,9 @@
       var seenPct = false;
       var quietPolls = 0;
       var downloadedTitles = {};
+      var downloadAttempts = {};
+      var evalStart = 0;
+      var sawAnyTarget = false;
       var doneQuiet = 0;
       while (Date.now() < deadline && !downloaded) {
         await sleep(4000);
@@ -716,7 +893,10 @@
         } else if (Date.now() - startWait < 90000) {
           continue;
         }
-        var allNew = newTitleTargets().filter(function (t) { return !downloadedTitles[t.title]; });
+        if (!evalStart) evalStart = Date.now();
+        var allNewRaw = newTitleTargets().filter(function (t) { return !downloadedTitles[t.title]; });
+        // v2.12: kartu yang sudah 2x dicoba diunduh tidak dicoba lagi.
+        var allNew = allNewRaw.filter(function (t) { return (downloadAttempts[t.title] || 0) < 2; });
         // Batasi target sebanyak sisa jatah count job (v2.7): judul
         // baru di luar jatah (mis. karya manual user yang baru
         // ter-render) TIDAK diunduh — pada 2026-11-25 target ekstra
@@ -728,6 +908,7 @@
           log('judul baru ekstra diabaikan (di luar count): ' + allNew.slice(targets.length).map(function (t) { return t.title; }).join(' | '));
         }
         if (targets.length > 0) log('judul baru terdeteksi: ' + targets.map(function (t) { return t.title; }).join(' | '));
+        var gridBlocked = false;
         if (targets.length === 0 && Object.keys(downloadedTitles).length === 0) {
           scrollGalleryTop();
           await sleep(1500);
@@ -739,10 +920,27 @@
           if (fresh.length === 0 && nowCards.length > 0) {
             fresh = [nowCards[0]];
           }
-          if (fresh.length > 0) targets = [fresh[0]];
+          fresh = fresh.filter(function (c) { return !excludeTitles[c.title]; });
+          if (fresh.length > 0 && (downloadAttempts[fresh[0].title] || 0) < 2) targets = [fresh[0]];
+          else if (fresh.length > 0) gridBlocked = true;
           log('target grid: [' + fresh.map(function (c) { return c.title; }).join(' | ') + '] dari ' + nowCards.length + ' kartu');
         }
+        if (targets.length > 0) sawAnyTarget = true;
         if (targets.length === 0) {
+          // v2.13: tidak ada kartu hasil sama sekali 2 menit sesudah
+          // fase unduh mulai -> kemungkinan generate gagal di sisi
+          // Flow (persen hilang tanpa kartu baru). Berhenti dengan
+          // pesan jujur alih-alih memburu kartu lain.
+          if (!sawAnyTarget && allNewRaw.length === 0 && evalStart && Date.now() - evalStart > 120000) {
+            throw new Error('hasil tidak muncul di galeri 2 menit sesudah generate - kemungkinan generate gagal di sisi Flow; periksa galeri manual');
+          }
+          // v2.12: kandidat unduh ADA tapi semuanya sudah 2x dicoba
+          // dan belum satu pun berhasil -> menyerah dengan pesan
+          // jelas, jangan berputar sampai batas 8 menit (kejadian
+          // unduh proyek berulang 2026-11-26).
+          if (Object.keys(downloadedTitles).length === 0 && (allNewRaw.length > 0 || gridBlocked)) {
+            throw new Error('unduh otomatis menyerah: kartu hasil sudah 2x dicoba tetapi menu unduh tak kunjung benar - unduh manual dari galeri');
+          }
           // Sudah ada yang terunduh dan tak ada judul baru tersisa
           // selama 2 poll berturut-turut -> selesai (jumlah hasil
           // x2/x3/x4 diunduh satu per satu di putaran sebelumnya).
@@ -755,7 +953,8 @@
         doneQuiet = 0;
         for (var ti2 = 0; ti2 < targets.length; ti2++) {
           var target = targets[ti2];
-          log('buka menu kartu: ' + target.title);
+          downloadAttempts[target.title] = (downloadAttempts[target.title] || 0) + 1;
+          log('buka menu kartu: ' + target.title + ' (percobaan unduh ke-' + downloadAttempts[target.title] + ')');
           var menuOpt = target.opt;
           if (target.btn) {
             // Paksa kartu jadi terpilih/pratinjau dulu (resep perbaikan
@@ -769,22 +968,34 @@
               log('memakai menu pratinjau untuk: ' + pt.title);
             }
           }
+          // v2.12: potret item menu SEBELUM klik; item unduh hanya
+          // dicari di antara item yang BARU muncul sesudahnya (menu
+          // kartu yang benar), dan item berbau proyek dilarang.
+          var menuBefore = new Set([...document.querySelectorAll('[role="menuitem"]')]);
           menuOpt.click();
           await sleep(2000);
-          var dl = [...document.querySelectorAll('[role="menuitem"]')].find(function (e) {
-            return (e.innerText || '').includes('Download');
-          });
+          var freshItems = [...document.querySelectorAll('[role="menuitem"]')].filter(function (e) { return !menuBefore.has(e); });
+          var dlPool = freshItems.length > 0 ? freshItems : [...document.querySelectorAll('[role="menuitem"]')];
+          var dl = dlPool.find(function (e) { return (e.innerText || '').trim() === 'Download'; })
+            || dlPool.find(function (e) {
+              var t = e.innerText || '';
+              return /download/i.test(t) && !/proyek|project/i.test(t);
+            });
           if (dl) {
+            var dlBefore = new Set([...document.querySelectorAll('[role="menuitem"]')]);
             dl.click();
             // Submenu resolusi: pilih sesuai parameter job
             // download_resolution (mis. "720p"), bawaan "Ukuran asli".
+            // Sama seperti di atas: utamakan item yang baru muncul.
             await sleep(2000);
             var want = J.download_resolution || 'Ukuran asli';
-            var res = [...document.querySelectorAll('[role="menuitem"]')].find(function (e) {
+            var subFresh = [...document.querySelectorAll('[role="menuitem"]')].filter(function (e) { return !dlBefore.has(e); });
+            var subPool = subFresh.length > 0 ? subFresh : [...document.querySelectorAll('[role="menuitem"]')];
+            var res = subPool.find(function (e) {
               return (e.innerText || '').includes(want);
             });
             if (!res && want !== 'Ukuran asli') {
-              res = [...document.querySelectorAll('[role="menuitem"]')].find(function (e) {
+              res = subPool.find(function (e) {
                 return (e.innerText || '').includes('Ukuran asli');
               });
             }
