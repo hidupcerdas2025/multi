@@ -111,6 +111,9 @@ export default function App() {
   const [licenseChecking, setLicenseChecking] = useState(true)
   const [licenseError, setLicenseError] = useState("")
   const [licenseState, setLicenseState] = useState<LicenseState | null>(null)
+  // Gerbang Otomasi AI: plan berbayar membuka, plan trial mengunci
+  // (cerminan aturan Rust license_store::automation_unlocked).
+  const automationUnlocked = !!licenseState && !licenseState.plan.toLowerCase().includes("trial")
   const [deviceId, setDeviceId] = useState("")
   const [key, setKey] = useState("")
   const [accounts, setAccounts] = useState<Account[]>([])
@@ -634,7 +637,7 @@ const visible = useMemo(() => {
         {view === "settings" ? (
           <Settings profile={profile} onAvatarChange={updateProfileAvatar} />
         ) : view === "automation" ? (
-          <AutomationPage />
+          automationUnlocked ? <AutomationPage /> : <AutomationLocked onBuy={() => setView("license")} />
         ) : view === "license" ? (
           <LicensePage 
             licenseState={licenseState} 
@@ -1507,6 +1510,27 @@ const AUTO_LABEL_STYLE = {
   color: "#8a8e91",
   marginBottom: "6px",
   marginTop: "12px",
+}
+
+function AutomationLocked({ onBuy }: { onBuy: () => void }) {
+  return (
+    <div className="settings">
+      <section>
+        <div className="eyebrow panel-title">OTOMASI AI</div>
+        <h2 style={{ marginTop: "10px" }}>Otomasi AI terkunci di Free Trial</h2>
+        <p style={{ lineHeight: 1.6 }}>
+          Panel Otomasi AI — koneksi API untuk asisten AI, default job, tempo
+          &amp; batas aman, dan akses jarak jauh — tersedia di lisensi berbayar
+          (1 Bulan, 1 Tahun, Lifetime). Selama Free Trial, AkariuMulti tetap
+          dapat dipakai untuk mengelola akun dan membuka Google Flow secara
+          manual.
+        </p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={onBuy}>Buy License</button>
+        </div>
+      </section>
+    </div>
+  )
 }
 
 function AutomationPage() {
