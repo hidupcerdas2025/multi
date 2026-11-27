@@ -9,6 +9,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater"
 import packageJson from "../package.json"
 import { loadAccounts, saveAccounts } from "./services/account-store"
 import { loadServices, saveServices, type CustomService } from "./services/service-store"
+import { AGENT_INSTRUCTIONS } from "./agentInstructions"
 
 type WarmupEntry = { account_id: string; status: string; at: number }
 type QuarantineRef = { account_id: string }
@@ -591,6 +592,7 @@ const visible = useMemo(() => {
                 : view === "flow-accounts" ? "Google Flow Accounts"
                 : view === "claude-accounts" ? "Claude Accounts"
                 : view === "automation" ? "Otomasi AI"
+                : view === "guide" ? "Panduan Otomasi AI"
                 : "All Accounts"}
             </h1>
             <p>
@@ -638,6 +640,8 @@ const visible = useMemo(() => {
           <Settings profile={profile} onAvatarChange={updateProfileAvatar} />
         ) : view === "automation" ? (
           automationUnlocked ? <AutomationPage /> : <AutomationLocked onBuy={() => setView("license")} />
+        ) : view === "guide" ? (
+          automationUnlocked ? <GuidePage /> : <AutomationLocked onBuy={() => setView("license")} />
         ) : view === "license" ? (
           <LicensePage 
             licenseState={licenseState} 
@@ -920,6 +924,9 @@ function Sidebar({
       <button disabled={!licensed} className={view === "automation" ? "active" : ""} onClick={() => setView("automation")}>
         <SidebarIcon name="automation" /> <span>Otomasi AI</span>
       </button>
+      <button disabled={!licensed} className={view === "guide" ? "active" : ""} onClick={() => setView("guide")}>
+        <SidebarIcon name="guide" /> <span>Panduan</span>
+      </button>
 {/* --- TAMBAHKAN TOMBOL WEBSITE & KOMUNITAS DI SINI --- */}
       <button
         onClick={() => invoke("open_external_url", { url: websiteUrl })}
@@ -967,7 +974,7 @@ function Sidebar({
     </aside>
   )
 }
-function SidebarIcon({ name }: { name: "accounts" | "favorites" | "license" | "updates" | "info" | "settings" | "website" | "automation" }) {
+function SidebarIcon({ name }: { name: "accounts" | "favorites" | "license" | "updates" | "info" | "settings" | "website" | "automation" | "guide" }) {
   const common = { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true }
   const paths = {
     accounts: <><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><rect x="14" y="14" width="6" height="6" rx="1" /></>,
@@ -979,6 +986,7 @@ function SidebarIcon({ name }: { name: "accounts" | "favorites" | "license" | "u
 // --- TAMBAHKAN BARIS INI UNTUK IKON WEBSITE ---
     website: <><circle cx="12" cy="12" r="10" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /><path d="M2 12h20" /></>,
     automation: <path d="M13 2 4.5 13.5H11L9.8 22l8.7-11.5H12L13 2Z" />,
+    guide: <><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z" /><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /></>,
   }
   return <svg className="sidebar-icon" {...common}>{paths[name]}</svg>
 }
@@ -1510,6 +1518,134 @@ const AUTO_LABEL_STYLE = {
   color: "#8a8e91",
   marginBottom: "6px",
   marginTop: "12px",
+}
+
+function GuidePage() {
+  const [copied, setCopied] = useState(false)
+  const copyInstructions = async () => {
+    try {
+      await navigator.clipboard.writeText(AGENT_INSTRUCTIONS)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      setCopied(false)
+    }
+  }
+  return (
+    <div className="settings guide">
+      <section>
+        <div className="eyebrow panel-title">MULAI DI SINI</div>
+        <p>
+          AkariuMulti adalah pengelola banyak akun untuk web apa saja: setiap
+          akun adalah profil terpisah dengan alamat web (custom web) dan sesi
+          loginnya sendiri. <b>Otomasi AI</b> adalah kemampuan tambahannya
+          untuk <b>Google Flow</b> — menjalankan job gambar/video lewat API,
+          dapat dikendalikan asisten AI Anda sendiri atau skrip batch, dengan
+          tempo aman dan penjagaan akun. Halaman ini hanya terbuka untuk
+          lisensi berbayar (1 Bulan, 1 Tahun, Lifetime).
+        </p>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">AKUN &amp; LOGIN</div>
+        <ul>
+          <li>Tambahkan akun lewat <b>Add Account</b>: beri nama, lalu tentukan alamat webnya — pilihan yang tersedia atau custom web apa saja. Untuk Otomasi AI, buat akun dengan web <b>Google Flow</b>.</li>
+          <li>Login selalu dilakukan <b>manual oleh Anda</b> di dalam akun itu (kata sandi, OTP, captcha tidak pernah diotomatiskan). Login tersimpan per profil.</li>
+          <li>Akun Flow dikenali dari alamat webnya (labs.google/fx/tools/flow atau flow.google.com) — agen AI Anda memakai alamat itu untuk membedakan akun Flow dari akun lain, bukan dari namanya.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">WAJIB: PEMANASAN AKUN FLOW BARU</div>
+        <p>
+          Akun Google baru yang langsung dipakai otomasi hampir pasti terkena
+          peringatan "aktivitas yang tidak biasa". Aturannya:
+        </p>
+        <ul>
+          <li>Akun Flow baru berstatus <b>New</b>. Klik <b>Start Warm-up</b>, lalu selama 1–2 hari pakai akun itu secara manual: buka Flow dan buat 1–2 generasi dengan tangan per hari.</li>
+          <li>Sesudah itu klik <b>Mark as Ready</b>. Hanya akun <b>Ready</b> yang boleh menjalankan job — yang lain ditolak worker dengan <code>account_not_ready</code>.</li>
+          <li>Akun yang terkena peringatan otomatis <b>dikarantina</b>. Tunggu minimal 24 jam, buat satu generasi manual yang berhasil, lalu lepaskan dari panel Otomasi AI bagian Status Akun &amp; Job.</li>
+          <li>Jangan memindahkan akun antar-komputer dan jangan memakai VPN — IP yang berganti-ganti terlihat seperti akun dibajak. Satu akun, satu mesin, satu IP stabil.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">PANEL OTOMASI AI</div>
+        <ul>
+          <li><b>Koneksi API</b> — alamat API lokal dan <b>token</b>. Token adalah kunci kendali aplikasi ini: jangan bagikan ke siapa pun. <b>Regenerate</b> mengganti token dan mematikan yang lama seketika.</li>
+          <li><b>Folder Hasil</b> — tempat hasil job dan file log <code>akariu-log-*.txt</code> tersimpan.</li>
+          <li><b>Default Gambar / Video</b> — model, rasio, resolusi, durasi, jumlah. Nilai pada job selalu menang atas default panel.</li>
+          <li><b>Tempo &amp; Batas Aman</b> — bawaan yang terbukti aman: jeda acak 3–8 menit antar-job per akun, maks 10 job per akun per hari, akun bergiliran. Menaikkan angka ini menaikkan risiko pembatasan Google.</li>
+          <li><b>Selama job berjalan</b>: aplikasi tetap berjalan dan jendelanya tetap terlihat di layar — jangan diminimize, layar jangan mati, komputer jangan tidur.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">PRODUKSI BATCH</div>
+        <p>Format folder produksi — satu subfolder = satu video:</p>
+        <pre className="guide-pre">{"D:\\batch-video\\\n  video-01\\\n    01_frame-awal.png\n    02_model-karakter.png\n    03_produk.png\n    04_storyboard.png\n    prompt.txt\n  video-02\\\n    ..."}</pre>
+        <ul>
+          <li>Awalan nomor gambar menjadi urutan referensi di Flow ("referensi image 1", "referensi image 2", dst.) — jangan sampai tertukar.</li>
+          <li><code>prompt.txt</code> berisi prompt video subfolder itu. Nama file boleh sama antar-subfolder; skrip pengirim menanganinya dengan aman.</li>
+        </ul>
+        <p>Menjalankan pengirim (<code>Kirim-BatchAssets.ps1</code>) dari PowerShell:</p>
+        <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
+        <p>Perintah pertama cukup sekali per jendela PowerShell. Skrip mengirim satu job pada satu waktu dan menunggu hasilnya — jangan menjalankan dua pengirim sekaligus.</p>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">AKSES JARAK JAUH (TAILSCALE)</div>
+        <ul>
+          <li>Pasang <b>Tailscale</b> (paket Personal gratis cukup) di komputer ini dan daftarkan perangkat agen AI Anda; setujui dari konsol admin Tailscale Anda.</li>
+          <li>Batasi dengan <b>ACL</b>: perangkat agen hanya boleh menuju komputer ini pada <b>port 8765</b>.</li>
+          <li>Aktifkan <b>Akses Jarak Jauh</b> di panel Otomasi AI, lalu mulai ulang aplikasi.</li>
+          <li>Buat aturan <b>Windows Firewall</b>: inbound TCP 8765 hanya dari <code>100.64.0.0/10</code>. Tanpa aturan ini koneksi dari luar timeout walaupun Tailscale tersambung.</li>
+          <li>Serahkan token API ke agen Anda dengan cara yang Anda percayai. Token dapat dicabut kapan saja lewat Regenerate, dan perangkat agen dapat dihapus dari konsol Tailscale kapan saja.</li>
+          <li>Penjual tidak mempunyai akses apa pun ke akun, token, atau data Anda — setiap pembeli memasangkan agennya sendiri.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">INSTRUKSI UNTUK AGEN AI ANDA</div>
+        <p>
+          Salin teks di bawah ini dan tempelkan ke agen AI Anda (Muse atau
+          agen lain yang mampu memanggil HTTP), sesudah mengisi alamat PC dan
+          token Anda di bagian atasnya. Isinya: endpoint API, format job,
+          aturan aman, dan cara membaca status.
+        </p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={copyInstructions}>{copied ? "Tersalin!" : "Salin Instruksi Agen AI"}</button>
+        </div>
+        <pre className="guide-pre">{AGENT_INSTRUCTIONS}</pre>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">STATUS &amp; PEMECAHAN MASALAH</div>
+        <ul>
+          <li><code>account_not_ready</code> — akun belum Ready. Panaskan manual, lalu Mark as Ready.</li>
+          <li><code>account_quarantined</code> / <code>account_warned</code> — akun terkena peringatan Google. Tunggu minimal 24 jam, generate manual berhasil, lepas karantina dari panel.</li>
+          <li><code>daily_cap_reached</code> — batas harian akun tercapai. Pakai akun Ready lain atau tunggu besok.</li>
+          <li><code>automation_locked_trial</code> — lisensi trial memakai otomasi. Beli lisensi berbayar.</li>
+          <li>Hasil tidak muncul — pastikan jendela aplikasi terlihat dan layar menyala, lalu periksa file log di folder hasil.</li>
+          <li>Koneksi jarak jauh timeout — periksa Tailscale tersambung, toggle aktif + aplikasi dimulai ulang, dan aturan firewall ada.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">RISIKO &amp; PRAKTIK AMAN</div>
+        <p>
+          Mengotomatiskan pembuatan konten dalam jumlah besar selalu membawa
+          risiko pembatasan dari Google, termasuk pemblokiran akun. Pemanasan
+          dan tempo aman menurunkan risiko itu secara nyata, tetapi tidak
+          menghilangkannya. Gunakan akun yang Anda buat dan kendalikan
+          sendiri; jangan mengejar jumlah dengan menaikkan tempo melewati
+          bawaan aman. Saat melapor masalah ke penjual, sertakan versi
+          aplikasi, status job, dan file log — jangan pernah mengirim kata
+          sandi Google atau token API Anda ke siapa pun.
+        </p>
+      </section>
+    </div>
+  )
 }
 
 function AutomationLocked({ onBuy }: { onBuy: () => void }) {
