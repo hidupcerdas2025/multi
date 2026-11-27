@@ -1597,7 +1597,17 @@ function GuidePage() {
         <div className="eyebrow panel-title">AKSES JARAK JAUH (TAILSCALE)</div>
         <ul>
           <li>Pasang <b>Tailscale</b> (paket Personal gratis cukup) di komputer ini dan daftarkan perangkat agen AI Anda; setujui dari konsol admin Tailscale Anda.</li>
-          <li>Batasi dengan <b>ACL</b>: perangkat agen hanya boleh menuju komputer ini pada <b>port 8765</b>.</li>
+          <li>Batasi dengan <b>ACL</b>: perangkat agen hanya boleh menuju komputer ini pada <b>port 8765</b>. Di konsol Tailscale, buka Access controls lalu JSON editor, ganti isinya dengan kebijakan ini (ganti alamat IP dengan alamat Tailscale komputer ini), lalu simpan:
+            <pre className="guide-pre">{`{
+  "tagOwners": { "tag:agenai": ["autogroup:admin"] },
+  "hosts": { "pc-akariu": "<IP_TAILSCALE_PC>" },
+  "acls": [
+    { "action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"] },
+    { "action": "accept", "src": ["tag:agenai"], "dst": ["pc-akariu:8765"] }
+  ]
+}`}</pre>
+          </li>
+          <li>Sesudah kebijakan tersimpan, pasang tag <code>agenai</code> ke perangkat agen Anda: menu Machines, buka perangkat agen, Edit ACL tags. Nama tag bebas selama sama persis di kedua tempat — yang dibatasi adalah perangkatnya, jadi templat ini berlaku untuk agen AI apa pun.</li>
           <li>Aktifkan <b>Akses Jarak Jauh</b> di panel Otomasi AI, lalu mulai ulang aplikasi.</li>
           <li>Buat aturan <b>Windows Firewall</b>: inbound TCP 8765 hanya dari <code>100.64.0.0/10</code>. Tanpa aturan ini koneksi dari luar timeout walaupun Tailscale tersambung.</li>
           <li>Serahkan token API ke agen Anda dengan cara yang Anda percayai. Token dapat dicabut kapan saja lewat Regenerate, dan perangkat agen dapat dihapus dari konsol Tailscale kapan saja.</li>
