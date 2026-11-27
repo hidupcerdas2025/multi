@@ -1595,9 +1595,14 @@ function GuidePage() {
 
       <section>
         <div className="eyebrow panel-title">AKSES JARAK JAUH (TAILSCALE)</div>
-        <ul>
-          <li>Pasang <b>Tailscale</b> (paket Personal gratis cukup) di komputer ini dan daftarkan perangkat agen AI Anda; setujui dari konsol admin Tailscale Anda.</li>
-          <li>Batasi dengan <b>ACL</b>: perangkat agen hanya boleh menuju komputer ini pada <b>port 8765</b>. Di konsol Tailscale, buka Access controls lalu JSON editor, ganti isinya dengan kebijakan ini (ganti alamat IP dengan alamat Tailscale komputer ini), lalu simpan:
+        <p>Urutan lengkapnya — contoh memakai VPS Windows yang diakses lewat RDP (untuk PC di rumah, urutannya sama). Penjual tidak mempunyai akses apa pun ke akun, token, atau data Anda; setiap pembeli memasangkan agennya sendiri.</p>
+        <ol>
+          <li><b>Tahap A — di VPS, lewat RDP (sekali saja).</b> Pasang AkariuMulti, aktifkan lisensi berbayar, tambahkan akun Flow, login Google satu per satu, dan panaskan akun baru. Atur panel Otomasi AI: folder hasil, default, tempo aman.</li>
+          <li>Pasang <b>Tailscale</b> di VPS (paket Personal gratis cukup) dan masuk dengan akun Tailscale Anda. VPS mendapat <b>nama perangkat</b> dan <b>alamat IP berawalan 100.</b> — catat alamat IP-nya.</li>
+          <li>Aktifkan <b>Akses Jarak Jauh</b> di panel Otomasi AI, lalu <b>mulai ulang aplikasi</b>.</li>
+          <li>Buat aturan <b>Windows Firewall</b> di VPS — PowerShell sebagai Administrator, satu baris: <code>New-NetFirewallRule -DisplayName "AkariuMulti API (Tailscale)" -Direction Inbound -Protocol TCP -LocalPort 8765 -RemoteAddress 100.64.0.0/10 -Action Allow</code>. Langkah ini paling sering terlewat; tanpa aturan ini koneksi agen akan timeout.</li>
+          <li>Atur VPS agar tidak tidur, sesi desktop tetap hidup, dan aplikasi tetap berjalan dengan jendela terlihat. Sesudah tahap ini, RDP hanya dibuka lagi untuk login Google dan pemanasan akun.</li>
+          <li><b>Tahap B — di konsol Tailscale (admin.tailscale.com).</b> Buka Access controls, lalu JSON editor; ganti isinya dengan kebijakan berikut (ganti IP dengan alamat VPS dari langkah 2), lalu simpan:
             <pre className="guide-pre">{`{
   "tagOwners": { "tag:agenai": ["autogroup:admin"] },
   "hosts": { "pc-akariu": "<IP_TAILSCALE_PC>" },
@@ -1607,13 +1612,11 @@ function GuidePage() {
   ]
 }`}</pre>
           </li>
-          <li>Sesudah kebijakan tersimpan, pasang tag <code>agenai</code> ke perangkat agen Anda: menu Machines, buka perangkat agen, Edit ACL tags. Nama tag bebas selama sama persis di kedua tempat — yang dibatasi adalah perangkatnya, jadi templat ini berlaku untuk agen AI apa pun.</li>
-          <li><b>Dua agen atau lebih</b> juga bisa mengendalikan aplikasi yang sama: setiap perangkat agen bergabung ke tailnet yang sama dan dipasangi tag yang sama — aturan ACL tidak perlu diubah karena berlaku per tag, bukan per perangkat. Beri token API yang sama ke tiap agen. Semua job masuk satu antrean yang sama, jadi pastikan hanya satu agen yang mengemudi pada satu waktu. Mencabut satu agen cukup dengan menghapus perangkatnya atau melepaskan tag-nya; agen lain tidak ikut terputus.</li>
-          <li>Aktifkan <b>Akses Jarak Jauh</b> di panel Otomasi AI, lalu mulai ulang aplikasi.</li>
-          <li>Buat aturan <b>Windows Firewall</b>: inbound TCP 8765 hanya dari <code>100.64.0.0/10</code>. Tanpa aturan ini koneksi dari luar timeout walaupun Tailscale tersambung.</li>
-          <li>Serahkan token API ke agen Anda dengan cara yang Anda percayai. Token dapat dicabut kapan saja lewat Regenerate, dan perangkat agen dapat dihapus dari konsol Tailscale kapan saja.</li>
-          <li>Penjual tidak mempunyai akses apa pun ke akun, token, atau data Anda — setiap pembeli memasangkan agennya sendiri.</li>
-        </ul>
+          <li>Masukkan perangkat agen AI Anda ke jaringan yang sama dan setujui perangkatnya di menu Machines.</li>
+          <li>Di menu Machines, buka perangkat agen itu, Edit ACL tags, pasang tag <code>agenai</code>. Nama tag bebas selama sama persis dengan kebijakan — yang dibatasi adalah perangkatnya, jadi ini berlaku untuk agen AI apa pun. Agen kedua dan seterusnya cukup memakai tag yang sama; aturan tidak perlu diubah.</li>
+          <li><b>Tahap C — token dan uji pertama.</b> Salin token API dari panel bagian Koneksi API, lalu berikan ke agen Anda tiga hal: alamat <code>http://&lt;IP_VPS&gt;:8765</code>, token itu, dan lembar Instruksi Agen AI dari halaman ini. Token adalah rahasia; dapat dicabut kapan saja lewat Regenerate.</li>
+          <li>Minta agen memeriksa <code>GET /health</code> — jawaban status ok dan <code>automation_unlocked: true</code> berarti jembatan hidup. Lanjutkan satu job gambar murah di akun Ready dan pastikan berkas hasil tiba di folder hasil VPS. Selesai: produksi berikutnya cukup diperintah dari chat.</li>
+        </ol>
       </section>
 
       <section>
