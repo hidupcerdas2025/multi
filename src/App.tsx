@@ -1608,6 +1608,7 @@ function GuidePage() {
 }`}</pre>
           </li>
           <li>Sesudah kebijakan tersimpan, pasang tag <code>agenai</code> ke perangkat agen Anda: menu Machines, buka perangkat agen, Edit ACL tags. Nama tag bebas selama sama persis di kedua tempat — yang dibatasi adalah perangkatnya, jadi templat ini berlaku untuk agen AI apa pun.</li>
+          <li><b>Dua agen atau lebih</b> juga bisa mengendalikan aplikasi yang sama: setiap perangkat agen bergabung ke tailnet yang sama dan dipasangi tag yang sama — aturan ACL tidak perlu diubah karena berlaku per tag, bukan per perangkat. Beri token API yang sama ke tiap agen. Semua job masuk satu antrean yang sama, jadi pastikan hanya satu agen yang mengemudi pada satu waktu. Mencabut satu agen cukup dengan menghapus perangkatnya atau melepaskan tag-nya; agen lain tidak ikut terputus.</li>
           <li>Aktifkan <b>Akses Jarak Jauh</b> di panel Otomasi AI, lalu mulai ulang aplikasi.</li>
           <li>Buat aturan <b>Windows Firewall</b>: inbound TCP 8765 hanya dari <code>100.64.0.0/10</code>. Tanpa aturan ini koneksi dari luar timeout walaupun Tailscale tersambung.</li>
           <li>Serahkan token API ke agen Anda dengan cara yang Anda percayai. Token dapat dicabut kapan saja lewat Regenerate, dan perangkat agen dapat dihapus dari konsol Tailscale kapan saja.</li>
