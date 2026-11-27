@@ -174,3 +174,22 @@ aside button:disabled:hover,
 aside button[disabled]:hover {
   background: transparent !important; /* Mencegah munculnya kotak hover di sidebar */
 }
+
+/* Judul seksi panel Otomasi AI (2026-11-27): lebih besar, warna aksen */
+.eyebrow.panel-title{font-size:16px;font-weight:600;letter-spacing:.03em;color:#7c35f1;border-bottom:2px solid rgba(124,53,241,.4);padding-bottom:6px}
+/* Pemanasan akun Google Flow (2026-11-27) */
+.warmup-guide{background:#131619;border:1px solid rgba(124,53,241,.45);border-radius:12px;padding:14px 16px;margin-bottom:20px;line-height:1.6}
+.warmup-guide b{color:#c9a7ff}
+.warmup-guide p{margin:6px 0 0;color:#c8cacc}
+.warmup-box{margin:10px 0 4px}
+.warmup-chip{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.08em;padding:5px 9px;border-radius:7px;border:1px solid #363a3d;color:#c8cacc}
+.warmup-chip.new{color:#82dbf7;border-color:rgba(130,219,247,.4)}
+.warmup-chip.warming{color:#f7c948;border-color:rgba(247,201,72,.4)}
+.warmup-chip.ready{color:#7ee2a0;border-color:rgba(126,226,160,.4)}
+.warmup-chip.cooldown{color:#c9a7ff;border-color:rgba(124,53,241,.4)}
+.warmup-chip.quarantined{color:#ff8a8a;border-color:rgba(255,138,138,.4)}
+.warmup-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.warmup-actions button{background:none;border:1px solid #363a3d;color:#e8e9e9;border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer}
+.warmup-actions button:hover{border-color:#7c35f1;color:#c9a7ff}
+.warmup-note{font-size:12px;color:#ff8a8a;line-height:1.5;margin:8px 0 0}
+.dialog-note{font-size:12px;color:#c9a7ff;line-height:1.6;margin:10px 0 0}

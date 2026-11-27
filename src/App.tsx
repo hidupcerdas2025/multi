@@ -10,6 +10,9 @@ import packageJson from "../package.json"
 import { loadAccounts, saveAccounts } from "./services/account-store"
 import { loadServices, saveServices, type CustomService } from "./services/service-store"
 
+type WarmupEntry = { account_id: string; status: string; at: number }
+type QuarantineRef = { account_id: string }
+
 type Account = {
   id: string
   name: string
@@ -142,6 +145,17 @@ const [view, setView] = useState<string>("accounts")
   
   // BAGIAN PERBAIKAN 1: Variabel newAccountName dikembalikan
   const [addAccountOpen, setAddAccountOpen] = useState(false)
+  const [warmupList, setWarmupList] = useState<WarmupEntry[]>([])
+  const [flowQuarantine, setFlowQuarantine] = useState<QuarantineRef[]>([])
+  const refreshWarmup = async () => {
+    try { setWarmupList(await invoke<WarmupEntry[]>("get_warmup_list")) } catch { /* abaikan */ }
+    try { setFlowQuarantine(await invoke<QuarantineRef[]>("get_quarantine_list")) } catch { /* abaikan */ }
+  }
+  useEffect(() => { if (view === "flow-accounts") void refreshWarmup() }, [view])
+  const handleWarmup = async (id: string, status: string) => {
+    try { await invoke("set_account_warmup", { accountId: id, status }) } catch { /* abaikan */ }
+    void refreshWarmup()
+  }
   const [newAccountName, setNewAccountName] = useState("") 
   const [newAccountUrl, setNewAccountUrl] = useState("https://flow.google")
   const [addAccountError, setAddAccountError] = useState("")
@@ -287,6 +301,11 @@ const createAccount = () => {
     }
     setAccounts([...accounts, a])
     setAddAccountOpen(false)
+    if (a.url && a.url.includes("flow.google")) {
+      // Akun Flow baru mulai dari status pemanasan: otomasi mati
+      // sampai user menandainya Ready di Google Flow Accounts.
+      void invoke("set_account_warmup", { accountId: a.id, status: "new" }).catch(() => {})
+    }
   }
   const updateProfileAvatar = (avatar: string) => {
     const next = { ...profile, avatar }
@@ -634,6 +653,18 @@ const visible = useMemo(() => {
           <InfoPage />
         ) : (
           <>
+            {view === "flow-accounts" && (
+              <div className="warmup-guide">
+                <b>Warm up new accounts first</b>
+                <p>
+                  Brand-new Google accounts that jump straight into automation can be flagged
+                  for “unusual activity”. Keep new accounts in warm-up: log in and browse Flow
+                  by hand, make 1–2 manual generations over 1–2 days, then mark the account
+                  Ready to unlock automation. The automation worker skips accounts that are
+                  New, Warming up, in Cooldown, or Quarantined.
+                </p>
+              </div>
+            )}
             <div className="grid">
               {displayed.map((a) => (
                 <Card
@@ -649,6 +680,8 @@ const visible = useMemo(() => {
                   onFavorite={() => handleToggleFavorite(a)}
                   onDelete={() => handleDelete(a)}
                   onRename={() => handleRename(a)}
+                  warmup={view === "flow-accounts" ? { status: warmupList.find((w) => w.account_id === a.id)?.status ?? "ready", quarantined: flowQuarantine.some((q) => q.account_id === a.id) } : null}
+                  onWarmup={view === "flow-accounts" ? (status) => void handleWarmup(a.id, status) : undefined}
                   dragEnabled={view === "accounts" && !query.trim()}
                   isDragging={draggingId === a.id}
                   isDropTarget={dragTargetId === a.id}
@@ -716,6 +749,14 @@ const visible = useMemo(() => {
                   <option key={service.id} value={service.url}>{service.name}</option>
                 ))}
               </select>
+
+              {newAccountUrl.includes("flow.google") && (
+                <p className="dialog-note">
+                  New Google Flow accounts start in Warm-up: automation stays off for this
+                  account until you mark it Ready in Google Flow Accounts. Warm it up first
+                  with a few manual generations over 1–2 days.
+                </p>
+              )}
 
               {addAccountError && <p className="dialog-error">{addAccountError}</p>}
               
@@ -1240,6 +1281,8 @@ function Card({
   onFavorite,
   onDelete,
   onRename,
+  warmup,
+  onWarmup,
   dragEnabled,
   isDragging,
   isDropTarget,
@@ -1253,6 +1296,8 @@ function Card({
   onFavorite: () => void
   onDelete: () => void
   onRename: () => void
+  warmup: { status: string; quarantined: boolean } | null
+  onWarmup?: (status: string) => void
   dragEnabled: boolean
   isDragging: boolean
   isDropTarget: boolean
@@ -1293,6 +1338,23 @@ function Card({
         />
       </div>
 <h2>{a.name}</h2>
+      {warmup && (
+        <div className="warmup-box">
+          <span className={`warmup-chip ${warmup.quarantined ? "quarantined" : warmup.status}`}>
+            {warmup.quarantined ? "Quarantined" : warmup.status === "new" ? "New" : warmup.status === "warming" ? "Warming up" : warmup.status === "cooldown" ? "Cooldown" : "Ready"}
+          </span>
+          {warmup.quarantined ? (
+            <p className="warmup-note">Release it from the Otomasi AI panel after a successful manual generation.</p>
+          ) : (
+            <div className="warmup-actions">
+              {warmup.status === "new" && <button onClick={() => onWarmup?.("warming")}>Start Warm-up</button>}
+              {(warmup.status === "new" || warmup.status === "warming") && <button onClick={() => onWarmup?.("ready")}>Mark as Ready</button>}
+              {warmup.status === "ready" && <button onClick={() => onWarmup?.("cooldown")}>Start Cooldown</button>}
+              {warmup.status === "cooldown" && <button onClick={() => onWarmup?.("ready")}>Release</button>}
+            </div>
+          )}
+        </div>
+      )}
       <button className="primary wide" onClick={onOpen}>
         {(() => {
           if (a.url?.includes("claude")) return "Open Claude"
@@ -1509,7 +1571,7 @@ function AutomationPage() {
       <div className="settings">
         <section>
           <div>
-            <div className="eyebrow">OTOMASI AI</div>
+            <div className="eyebrow panel-title">OTOMASI AI</div>
             <h2>Memuat setelan...</h2>
             {error && <p className="dialog-error">{error}</p>}
           </div>
@@ -1565,7 +1627,7 @@ function AutomationPage() {
     <div className="settings">
       <section>
         <div>
-          <div className="eyebrow">KONEKSI API</div>
+          <div className="eyebrow panel-title">KONEKSI API</div>
           <h2>API lokal untuk asisten AI</h2>
           <p>
             Alamat: http://127.0.0.1:8765 — status: {health}. Berikan alamat
@@ -1602,7 +1664,7 @@ function AutomationPage() {
 
       <section>
         <div>
-          <div className="eyebrow">FOLDER HASIL</div>
+          <div className="eyebrow panel-title">FOLDER HASIL</div>
           <h2>Tempat menyimpan hasil Flow</h2>
           <p>
             Semua unduhan dari WebView (video/gambar Flow) masuk ke folder
@@ -1625,7 +1687,7 @@ function AutomationPage() {
 
       <section>
         <div>
-          <div className="eyebrow">DEFAULT GAMBAR</div>
+          <div className="eyebrow panel-title">DEFAULT GAMBAR</div>
           <h2>Default job gambar</h2>
           <p>Dipakai bila job dari chat tidak menyebut model/rasio/jumlah.</p>
           <label style={AUTO_LABEL_STYLE}>Model</label>
@@ -1659,7 +1721,7 @@ function AutomationPage() {
 
       <section>
         <div>
-          <div className="eyebrow">DEFAULT VIDEO</div>
+          <div className="eyebrow panel-title">DEFAULT VIDEO</div>
           <h2>Default job video</h2>
           <p>Dipakai bila job dari chat tidak menyebut rincian video.</p>
           <label style={AUTO_LABEL_STYLE}>Model</label>
@@ -1708,7 +1770,7 @@ function AutomationPage() {
 
       <section>
         <div>
-          <div className="eyebrow">TEMPO & BATAS AMAN</div>
+          <div className="eyebrow panel-title">TEMPO & BATAS AMAN</div>
           <h2>Lindungi akun dari pembatasan</h2>
           <p>
             Jeda acak antar-job pada akun yang sama dan batas job harian per
@@ -1726,7 +1788,7 @@ function AutomationPage() {
 
       <section>
         <div>
-          <div className="eyebrow">AKSES JARAK JAUH</div>
+          <div className="eyebrow panel-title">AKSES JARAK JAUH</div>
           <h2>Izinkan akses via Tailscale</h2>
           <p>
             Untuk menjalankan otomasi dari VPS/mesin lain lewat jaringan
@@ -1747,7 +1809,7 @@ function AutomationPage() {
 
       <section>
         <div>
-          <div className="eyebrow">STATUS AKUN & JOB</div>
+          <div className="eyebrow panel-title">STATUS AKUN & JOB</div>
           <h2>Karantina dan job terakhir</h2>
           <p>
             Akun yang terdeteksi diperingatkan Flow dikarantina otomatis —
