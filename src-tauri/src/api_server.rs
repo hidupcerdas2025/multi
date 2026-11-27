@@ -137,6 +137,10 @@ fn is_licensed(app: &AppHandle) -> bool {
         .is_some()
 }
 
+fn automation_unlocked(app: &AppHandle) -> bool {
+    license_store::automation_unlocked(app)
+}
+
 fn is_authorized(request: &tiny_http::Request, token: &str) -> bool {
     let expected = format!("Bearer {token}");
     request.headers().iter().any(|header| {
@@ -229,6 +233,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
                 "version": APP_VERSION,
                 "active_account": webview_manager::active_account_id(app),
                 "licensed": is_licensed(app),
+                "automation_unlocked": automation_unlocked(app),
             }),
         );
     }
@@ -261,6 +266,9 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         // Cek lisensi yang sama persis dengan command open_google_flow.
         if !is_licensed(app) {
             return error_response(403, "license_inactive");
+        }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
         }
         let accounts = match account_store::load_accounts_vec(app) {
             Ok(accounts) => accounts,
@@ -299,6 +307,9 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         if !is_licensed(app) {
             return error_response(403, "license_inactive");
         }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
+        }
         // Body wajib JSON berisi field "script" (string, tidak kosong).
         let parsed: serde_json::Value = match serde_json::from_str(&body) {
             Ok(value) => value,
@@ -331,6 +342,9 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         // Cek lisensi yang sama persis dengan endpoint open/eval.
         if !is_licensed(app) {
             return error_response(403, "license_inactive");
+        }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
         }
         // Body wajib JSON berisi x dan y (angka, piksel CSS viewport).
         let parsed: serde_json::Value = match serde_json::from_str(&body) {
@@ -370,6 +384,9 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         if !is_licensed(app) {
             return error_response(403, "license_inactive");
         }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
+        }
         let parsed: serde_json::Value =
             serde_json::from_str(&body).unwrap_or(serde_json::json!({}));
         let reason = parsed
@@ -396,6 +413,9 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         // Cek lisensi yang sama persis dengan endpoint open/eval.
         if !is_licensed(app) {
             return error_response(403, "license_inactive");
+        }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
         }
         let parsed: serde_json::Value = match serde_json::from_str(&body) {
             Ok(value) => value,
@@ -539,6 +559,9 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         }
         if !is_licensed(app) {
             return error_response(403, "license_inactive");
+        }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
         }
         return match jobs::cancel_job(app, &job_id) {
             Ok(job) => json_response(

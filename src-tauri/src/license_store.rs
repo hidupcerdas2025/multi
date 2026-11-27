@@ -180,3 +180,18 @@ pub fn clear_license_state<R: Runtime>(a: AppHandle<R>) -> Result<(), String> {
     };
     Ok(())
 }
+
+/// Gerbang Otomasi AI (2026-11-27): terbuka untuk lisensi berbayar
+/// ("1 Bulan", "1 Tahun", "Lifetime", "Premium"); tertutup untuk
+/// free trial — webhook Lynk/Supabase menulis plan "Trial 5 Hari"
+/// untuk produk gratis — dan bila tidak ada lisensi tersimpan.
+/// Ditegakkan di server API dan worker jobs; UI mencerminkannya.
+pub fn automation_unlocked<R: Runtime>(a: &AppHandle<R>) -> bool {
+    let Ok(Some(state)) = read(a) else {
+        return false;
+    };
+    if state.plan.trim().is_empty() {
+        return false;
+    }
+    !state.plan.to_lowercase().contains("trial")
+}

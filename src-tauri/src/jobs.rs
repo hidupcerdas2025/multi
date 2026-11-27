@@ -367,6 +367,18 @@ fn mark<R: Runtime>(app: &AppHandle<R>, job: &mut Job, status: &str, stage: &str
 }
 
 fn process_job(app: &AppHandle, job: &mut Job) {
+    // Gerbang lisensi otomasi (2026-11-27): free trial tidak boleh
+    // menjalankan job, walau job sempat tercipta sebelum gerbang ini.
+    if !crate::license_store::automation_unlocked(app) {
+        mark(
+            app,
+            job,
+            "failed",
+            "license",
+            Some("automation_locked_trial".to_string()),
+        );
+        return;
+    }
     // Tahap 1: buka akun job.
     mark(app, job, "running", "opening_account", None);
     if let Err(error) = open_account_on_main_thread(app, &job.account_id) {
