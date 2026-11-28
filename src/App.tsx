@@ -151,9 +151,11 @@ const [view, setView] = useState<string>("accounts")
   const [addAccountOpen, setAddAccountOpen] = useState(false)
   const [warmupList, setWarmupList] = useState<WarmupEntry[]>([])
   const [flowQuarantine, setFlowQuarantine] = useState<QuarantineRef[]>([])
+  const [flowCredits, setFlowCredits] = useState<CreditEntry[]>([])
   const refreshWarmup = async () => {
     try { setWarmupList(await invoke<WarmupEntry[]>("get_warmup_list")) } catch { /* abaikan */ }
     try { setFlowQuarantine(await invoke<QuarantineRef[]>("get_quarantine_list")) } catch { /* abaikan */ }
+    try { setFlowCredits(await invoke<CreditEntry[]>("get_credits_list")) } catch { /* abaikan */ }
   }
   useEffect(() => { if (view === "flow-accounts") void refreshWarmup() }, [view])
   const handleWarmup = async (id: string, status: string) => {
@@ -688,6 +690,7 @@ const visible = useMemo(() => {
                   onDelete={() => handleDelete(a)}
                   onRename={() => handleRename(a)}
                   warmup={view === "flow-accounts" ? { status: warmupList.find((w) => w.account_id === a.id)?.status ?? "ready", quarantined: flowQuarantine.some((q) => q.account_id === a.id) } : null}
+                  credit={view === "flow-accounts" ? flowCredits.find((c) => c.account_id === a.id) ?? null : null}
                   onWarmup={view === "flow-accounts" ? (status) => void handleWarmup(a.id, status) : undefined}
                   dragEnabled={view === "accounts" && !query.trim()}
                   isDragging={draggingId === a.id}
@@ -1293,6 +1296,7 @@ function Card({
   onDelete,
   onRename,
   warmup,
+  credit,
   onWarmup,
   dragEnabled,
   isDragging,
@@ -1308,6 +1312,7 @@ function Card({
   onDelete: () => void
   onRename: () => void
   warmup: { status: string; quarantined: boolean } | null
+  credit: CreditEntry | null
   onWarmup?: (status: string) => void
   dragEnabled: boolean
   isDragging: boolean
@@ -1354,6 +1359,11 @@ function Card({
           <span className={`warmup-chip ${warmup.quarantined ? "quarantined" : warmup.status}`}>
             {warmup.quarantined ? "Quarantined" : warmup.status === "new" ? "New" : warmup.status === "warming" ? "Warming up" : warmup.status === "cooldown" ? "Cooldown" : "Ready"}
           </span>
+          <p className="credit-line">
+            {credit && credit.remaining !== null && credit.remaining !== undefined
+              ? `Credits: ${credit.remaining}${credit.refresh ? ` · refresh ${credit.refresh}` : ""}`
+              : "Credits not read yet"}
+          </p>
           {warmup.quarantined ? (
             <p className="warmup-note">Release it from the Otomasi AI panel after a successful manual generation.</p>
           ) : (
