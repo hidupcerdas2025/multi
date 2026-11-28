@@ -1485,6 +1485,13 @@ interface JobSummary {
   stage: string
   created_at: number
 }
+interface CreditEntry {
+  account_id: string
+  remaining: number | null
+  last_cost: number | null
+  refresh: string
+  at: number
+}
 interface AutomationSettings {
   downloads_dir: string
   tailscale_enabled: boolean
@@ -1692,12 +1699,16 @@ function AutomationPage() {
   const [confirmRegen, setConfirmRegen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [quarantine, setQuarantine] = useState<QuarantineEntry[]>([])
+  const [credits, setCredits] = useState<CreditEntry[]>([])
   const [recentJobs, setRecentJobs] = useState<JobSummary[]>([])
   const [accountNames, setAccountNames] = useState<Record<string, string>>({})
 
   const loadStatus = (tok: string) => {
     invoke<QuarantineEntry[]>("get_quarantine_list")
       .then((list) => setQuarantine(list))
+      .catch(() => {})
+    invoke<CreditEntry[]>("get_credits_list")
+      .then((list) => setCredits(list))
       .catch(() => {})
     if (!tok) return
     const headers = { Authorization: `Bearer ${tok}` }
@@ -2007,6 +2018,21 @@ function AutomationPage() {
                   </button>
                 </div>
               </div>
+            ))
+          )}
+          <label style={AUTO_LABEL_STYLE}>Kredit Flow (bacaan terakhir)</label>
+          {credits.length === 0 ? (
+            <p>Belum ada bacaan kredit — kredit terbaca otomatis setiap job berjalan (biaya dari label Flow, saldo dari panel akun).</p>
+          ) : (
+            credits.map((c) => (
+              <p key={c.account_id}>
+                <strong>{accountNames[c.account_id] || c.account_id.slice(0, 8)}</strong>
+                {" — sisa "}
+                {c.remaining === null ? "?" : `${c.remaining} kredit`}
+                {c.last_cost !== null && ` • biaya job terakhir ${c.last_cost} kredit`}
+                {c.refresh && ` • refresh pukul ${c.refresh}`}
+                {` • dibaca ${new Date(c.at * 1000).toLocaleString()}`}
+              </p>
             ))
           )}
           <label style={AUTO_LABEL_STYLE}>Job terakhir</label>
