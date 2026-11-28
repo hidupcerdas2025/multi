@@ -333,6 +333,8 @@ fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String,
         // Setelan panel: unduh otomatis hasil (mati = hasil dibiarkan
         // di galeri untuk diunduh manual).
         "auto_download": crate::automation_store::load_settings(app).auto_download,
+        // Setelan panel: simpan file log job ke folder hasil.
+        "save_job_log": crate::automation_store::load_settings(app).save_job_log,
     });
     let mut script = format!("window.__akariuJob = {params};\n");
     let flow_script_path = app

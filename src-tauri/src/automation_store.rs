@@ -75,6 +75,12 @@ pub struct AutomationSettings {
     /// selesai saat generate tuntas. Bawaan AKTIF.
     #[serde(default = "default_true")]
     pub auto_download: bool,
+    /// Simpan file log tiap job (akariu-log-<id>.txt) ke folder
+    /// hasil lewat unduhan halaman. Bawaan AKTIF — log adalah bahan
+    /// diagnostik utama; matikan hanya bila folder hasil ingin bersih
+    /// dari log (job tanpa log tidak bisa ditelusuri bila bermasalah).
+    #[serde(default = "default_true")]
+    pub save_job_log: bool,
 }
 
 fn default_true() -> bool {
@@ -135,6 +141,7 @@ impl Default for AutomationSettings {
             daily_cap: default_daily_cap(),
             wait_for_completion: true,
             auto_download: true,
+            save_job_log: true,
         }
     }
 }
