@@ -497,7 +497,15 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
                 .unwrap_or("")
                 .to_string()
         };
-        let account_id = field("account_id");
+        let mut account_id = field("account_id");
+        // account_id kosong atau "auto" = pemilihan akun otomatis
+        // oleh worker (2026-11-28): akun Flow dipilih saat giliran
+        // job jalan, berdasar kesiapan (karantina/pemanasan/kuota)
+        // dan sisa kredit tercatat — agen mana pun cukup tidak
+        // menyebut akun untuk mendapat pemilihan cerdas ini.
+        if account_id.trim().is_empty() || account_id.trim().eq_ignore_ascii_case("auto") {
+            account_id = "auto".to_string();
+        }
         let mode = field("mode");
         let mut model = field("model");
         let mut aspect_ratio = field("aspect_ratio");
@@ -512,7 +520,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             .get("count")
             .and_then(|value| value.as_u64())
             .unwrap_or(0) as u32;
-        if account_id.trim().is_empty() || mode.trim().is_empty() || prompt.trim().is_empty() {
+        if mode.trim().is_empty() || prompt.trim().is_empty() {
             return error_response(400, "job_invalid");
         }
         // Default dari setelan otomasi (Tahap 5 bagian 2b-1): kolom
@@ -560,7 +568,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             Ok(accounts) => accounts,
             Err(error) => return error_response(500, &error),
         };
-        if !accounts.iter().any(|a| a.id == account_id) {
+        if account_id != "auto" && !accounts.iter().any(|a| a.id == account_id) {
             return error_response(404, "account_not_found");
         }
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();

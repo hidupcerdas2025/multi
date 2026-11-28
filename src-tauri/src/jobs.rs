@@ -440,6 +440,93 @@ fn account_usage_today(jobs: &[Job], account_id: &str) -> (u32, u64) {
     (count, last)
 }
 
+/// Estimasi biaya kredit sebuah job, HANYA untuk pemilihan akun
+/// otomatis (gerbang sesungguhnya tetap bacaan label langsung di
+/// flow_script, yang menghentikan job bila biaya > saldo terbaca).
+/// None = tarif tidak dikenal -> akun tidak disaring berdasar kredit.
+/// Tarif Omni 1.2 Flash terukur live 2026-11-28 (akun gratis):
+/// 360p = 1 kredit/dtk, 720p = 3 kredit/dtk. Veo per generation
+/// (tabel resmi Google): Lite 10, Fast 20, Quality 100.
+fn estimate_job_cost(job: &Job) -> Option<i64> {
+    let count = if job.count == 0 { 1 } else { job.count } as i64;
+    if !job.mode.contains("video") {
+        return Some(0);
+    }
+    let dur = if job.duration == 0 { 8 } else { job.duration } as i64;
+    let model = job.model.to_lowercase();
+    let per_gen: i64 = if model.contains("omni 1.2") {
+        // Konservatif: selain 360p eksplisit dianggap tarif 720p.
+        let rate: i64 = if job.resolution.contains("360") { 1 } else { 3 };
+        rate * dur
+    } else if model.contains("lite") {
+        10
+    } else if model.contains("quality") {
+        100
+    } else if model.contains("fast") {
+        20
+    } else {
+        return None;
+    };
+    Some(per_gen * count)
+}
+
+/// Kandidat akun untuk job berkode "auto", terurut paling layak
+/// dulu (pemilihan akun cerdas 2026-11-28). Syarat: akun Flow (url
+/// mengandung penanda Flow), tidak terkarantina, pemanasan siap,
+/// kuota harian belum penuh. Bila biaya job bisa diestimasi, akun
+/// yang sisa kredit TERCATAT-nya kurang dari estimasi disisihkan.
+/// Urutan: sisa cukup (terbesar dulu) -> sisa belum diketahui.
+fn auto_candidates(
+    app: &AppHandle,
+    all: &[Job],
+    settings: &crate::automation_store::AutomationSettings,
+    job: &Job,
+) -> Vec<String> {
+    let accounts = match account_store::load_accounts_vec(app) {
+        Ok(accounts) => accounts,
+        Err(_) => return Vec::new(),
+    };
+    let credits = crate::automation_store::load_credits(app);
+    let est = estimate_job_cost(job);
+    let mut known_ok: Vec<(i64, String)> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    for account in accounts.iter() {
+        let url = account.url.clone().unwrap_or_default().to_lowercase();
+        if !(url.contains("flow.google") || url.contains("tools/flow")) {
+            continue;
+        }
+        if crate::automation_store::is_quarantined(app, &account.id) {
+            continue;
+        }
+        if let Some(status) = crate::automation_store::warmup_status(app, &account.id) {
+            if status != "ready" {
+                continue;
+            }
+        }
+        let (used_today, _) = account_usage_today(all, &account.id);
+        if settings.daily_cap > 0 && used_today >= settings.daily_cap {
+            continue;
+        }
+        let remaining = credits
+            .iter()
+            .find(|c| c.account_id == account.id)
+            .and_then(|c| c.remaining);
+        match (est, remaining) {
+            (Some(cost), Some(rem)) => {
+                if rem >= cost {
+                    known_ok.push((rem, account.id.clone()));
+                }
+            }
+            (None, Some(rem)) => known_ok.push((rem, account.id.clone())),
+            (_, None) => unknown.push(account.id.clone()),
+        }
+    }
+    known_ok.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out: Vec<String> = known_ok.into_iter().map(|(_, id)| id).collect();
+    out.extend(unknown);
+    out
+}
+
 /// Angka acak dalam [min_s, max_s] dari jam sistem (cukup untuk
 /// keperluan jeda; bukan untuk kriptografi).
 fn jitter_in(min_s: u64, max_s: u64) -> u64 {
@@ -477,6 +564,9 @@ pub fn start_worker(app: AppHandle) {
             // - kuota harian akun penuh -> job gagal (daily_cap_reached)
             // - jeda acak per akun belum lewat -> job dilewati dulu,
             //   job akun lain boleh jalan (rotasi tetap mengalir).
+            // - job "auto": akun dipilihkan saat gilirannya dari
+            //   kandidat Flow yang siap dan kreditnya cukup (sisa
+            //   terbesar dulu); tanpa kandidat -> no_account_available.
             // Jeda diacak ulang pada tiap pindaian; secara statistik
             // waktu tunggu efektif tetap di dalam rentang setelan.
             let settings = crate::automation_store::load_settings(&app);
@@ -488,6 +578,48 @@ pub fn start_worker(app: AppHandle) {
                 .filter(|job| job.status == "queued")
                 .cloned()
             {
+                // Pemilihan akun otomatis (2026-11-28): selesaikan
+                // kode "auto" menjadi akun konkret SEBELUM cek
+                // kebijakan biasa. Dipilih ulang tiap pindaian karena
+                // saldo berubah antar waktu; penugasan disimpan hanya
+                // saat job benar-benar terpilih jalan.
+                let mut auto_resolved = false;
+                if job.account_id == "auto" {
+                    let candidates = auto_candidates(&app, &all, &settings, &job);
+                    if candidates.is_empty() {
+                        mark(
+                            &app,
+                            &mut job,
+                            "failed",
+                            "auto_select",
+                            Some("no_account_available".to_string()),
+                        );
+                        continue;
+                    }
+                    // Hormati jeda tempo: kandidat pertama yang
+                    // jedanya sudah lewat; semua kena jeda -> job
+                    // dilewati dulu dan dipilih ulang pindaian depan.
+                    let mut chosen: Option<String> = None;
+                    for cand in candidates.iter() {
+                        let (_, last_run) = account_usage_today(&all, cand);
+                        if last_run == 0 {
+                            chosen = Some(cand.clone());
+                            break;
+                        }
+                        let gap = jitter_in(settings.gap_min_secs, settings.gap_max_secs);
+                        if now >= last_run.saturating_add(gap) {
+                            chosen = Some(cand.clone());
+                            break;
+                        }
+                    }
+                    match chosen {
+                        Some(id) => {
+                            job.account_id = id;
+                            auto_resolved = true;
+                        }
+                        None => continue,
+                    }
+                }
                 if crate::automation_store::is_quarantined(&app, &job.account_id) {
                     mark(
                         &app,
@@ -528,6 +660,9 @@ pub fn start_worker(app: AppHandle) {
                     if now < last_run.saturating_add(gap) {
                         continue;
                     }
+                }
+                if auto_resolved {
+                    let _ = save_job(&app, &job);
                 }
                 picked = Some(job);
                 break;
