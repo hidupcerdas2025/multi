@@ -6,6 +6,17 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.17 (2026-11-28): BACA KREDIT FLOW (pemetaan live 2026-11-28,
+// probe dump-kredit 1-4 di Gisanvutin). Sesudah setelan job terpasang,
+// biaya dibaca dari elemen flow-credit-cost-label ("Pembuatan akan
+// menggunakan N kredit") dan saldo dari panel akun (klik avatar
+// "Detail akun" -> FLOW-ACCOUNT-PANEL -> "N kredit Google Flow" +
+// jam refresh). Keduanya dilaporkan ke API lewat POST
+// /accounts/{id}/report-credits. Biaya > saldo = job berhenti SEBELUM
+// generate dengan error insufficient_credits (kredit tidak terbuang).
+// Saldo dibaca ulang sesudah unduhan selesai agar catatan panel segar.
+// Membaca label langsung (bukan tabel tarif) membuat akun Pro (durasi
+// s.d. 15 dtk, tarif beda) ikut terbaca apa adanya.
 // v2.16 (2026-11-27): BANNER HANYA MODE DEBUG. TERBUKTI LIVE
 // 2026-11-27: banner sisa job lama terhapus saat job mulai, tanpa
 // banner selama job berjalan, rantai generate sampai unduh utuh.
@@ -212,6 +223,83 @@
     if (!snip) return;
     await reportWarning(snip + ' [' + where + ']');
     throw new Error('account_warned: ' + snip);
+  }
+  // --- Kredit Flow (v2.17) ---
+  // Biaya per generate dari label resmi Flow; null bila tidak terbaca.
+  function creditCostNow() {
+    var el = document.querySelector('flow-credit-cost-label');
+    if (!el) return null;
+    var m = /(\d+)\s*kredit/i.exec((el.textContent || '').replace(/\s+/g, ' '));
+    return m ? parseInt(m[1], 10) : null;
+  }
+  function creditBalanceSpan() {
+    var panel = document.querySelector('flow-account-panel');
+    if (!panel) return null;
+    var els = panel.querySelectorAll('span, div');
+    for (var i = 0; i < els.length; i++) {
+      if (els[i].children.length > 0) continue;
+      var t = (els[i].textContent || '').replace(/\s+/g, ' ').trim();
+      if (/^\d+\s*kredit Google Flow$/i.test(t)) return els[i];
+    }
+    return null;
+  }
+  function creditPanelVisible() {
+    var s = creditBalanceSpan();
+    if (!s) return false;
+    var r = s.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  // Buka panel akun, baca saldo + jam refresh, tutup lagi.
+  // Mengembalikan { balance, refresh } atau null bila gagal baca.
+  async function readCreditBalance() {
+    var opened = false;
+    if (!creditPanelVisible()) {
+      var av = document.querySelector('[aria-label="Detail akun"]');
+      if (!av) { log('kredit: tombol Detail akun tidak ditemukan'); return null; }
+      av.click();
+      opened = true;
+      var vis = await waitFor(function () { return creditPanelVisible() ? true : null; }, 6000, 'panel akun').catch(function () { return null; });
+      if (!vis) { log('kredit: panel akun tidak tampil'); return null; }
+    }
+    var result = null;
+    var span = creditBalanceSpan();
+    if (span) {
+      var m = /^(\d+)\s*kredit Google Flow$/i.exec((span.textContent || '').replace(/\s+/g, ' ').trim());
+      if (m) result = { balance: parseInt(m[1], 10), refresh: '' };
+    }
+    var panel = document.querySelector('flow-account-panel');
+    if (panel && result) {
+      var rm = /Kredit diperbarui setiap hari pukul\s*([\d.]+)/i.exec((panel.textContent || '').replace(/\s+/g, ' '));
+      if (rm) result.refresh = rm[1];
+    }
+    log('kredit: saldo terbaca ' + (result ? result.balance + ' kredit' + (result.refresh ? ' (refresh pukul ' + result.refresh + ')' : '') : 'GAGAL'));
+    if (opened) {
+      var closed = false;
+      if (panel) {
+        var btns = panel.querySelectorAll('button, [role="button"]');
+        for (var i = 0; i < btns.length; i++) {
+          var bt = (btns[i].textContent || '').trim().toLowerCase();
+          var ba = (btns[i].getAttribute('aria-label') || '').toLowerCase();
+          if (bt === 'close' || ba.indexOf('tutup') >= 0 || ba.indexOf('close') >= 0) { btns[i].click(); closed = true; break; }
+        }
+      }
+      if (!closed) { var av2 = document.querySelector('[aria-label="Detail akun"]'); if (av2) av2.click(); }
+      await sleep(500);
+      if (creditPanelVisible()) log('kredit: panel akun masih terlihat sesudah ditutup (dilanjutkan)');
+    }
+    return result;
+  }
+  async function reportCredits(cost, bal) {
+    try {
+      await fetch(J.api_base + '/accounts/' + J.account_id + '/report-credits', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + J.api_token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job_id: J.id, cost: cost, balance: bal ? bal.balance : null, refresh: bal ? bal.refresh : '' })
+      });
+      log('kredit: laporan terkirim ke API (biaya ' + cost + ', saldo ' + (bal ? bal.balance : '?') + ')');
+    } catch (e) {
+      log('kredit: gagal melapor ke API: ' + e.message);
+    }
   }
   async function trustedClick(el) {
     if (!J.api_token || !J.api_base || !J.account_id) {
@@ -605,8 +693,18 @@
       if (isVideo && J.resolution) await pickRadio(J.resolution, 'resolusi ' + J.resolution);
       if (isVideo && J.duration) await setDuration(J.duration);
       if (J.count) await pickRadio('x' + J.count, 'jumlah x' + J.count);
+      // 3c) Kredit (v2.17): biaya dibaca dari label saat setelan job
+      // sudah terpasang penuh; saldo dibaca sesudah panel setelan
+      // ditutup. Biaya > saldo = berhenti SEBELUM unggah/generate.
+      var creditCost = creditCostNow();
+      log('kredit: biaya job ini ' + (creditCost === null ? 'tidak terbaca' : creditCost + ' kredit'));
       var s2 = byAria('Pemicu setelan');
       if (s2) { s2.click(); await sleep(500); }
+      var creditBal = await readCreditBalance();
+      await reportCredits(creditCost, creditBal);
+      if (creditCost !== null && creditBal && creditCost > creditBal.balance) {
+        throw new Error('insufficient_credits: biaya ' + creditCost + ' kredit > sisa ' + creditBal.balance + ' kredit');
+      }
 
       // 4) Unggah file bila ada. WAJIB terverifikasi tertempel di
       // komposer; gagal = job berhenti (jangan bakar kredit untuk
@@ -1027,6 +1125,11 @@
         log('timeout 8 menit tanpa unduhan');
         banner('JOB ' + J.id.slice(0, 8) + ' generate diklik, hasil belum terunduh otomatis (timeout 8 mnt) - unduh manual dari galeri');
       }
+      // Kredit (v2.17): baca ulang saldo sesudah job selesai supaya
+      // catatan panel selalu segar (sekaligus kalibrasi: saldo harus
+      // berkurang persis sebesar biaya yang terbaca di awal job).
+      var creditBalAfter = await readCreditBalance();
+      if (creditBalAfter) await reportCredits(null, creditBalAfter);
       saveLog();
     } catch (err) {
       log('ERROR: ' + err.message);
