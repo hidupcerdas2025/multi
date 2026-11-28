@@ -1646,6 +1646,8 @@ function GuidePage() {
           <li><code>account_not_ready</code> — akun belum Ready. Panaskan manual, lalu Mark as Ready.</li>
           <li><code>account_quarantined</code> / <code>account_warned</code> — akun terkena peringatan Google. Tunggu minimal 24 jam, generate manual berhasil, lepas karantina dari panel.</li>
           <li><code>daily_cap_reached</code> — batas harian akun tercapai. Pakai akun Ready lain atau tunggu besok.</li>
+          <li><code>insufficient_credits</code> — biaya job melebihi sisa kredit Flow akun itu; job berhenti sebelum generate, kredit tidak terbuang. Pakai akun lain atau tunggu refresh kredit (jamnya terlihat di panel Otomasi AI).</li>
+          <li><code>no_account_available</code> — pemilihan akun otomatis (<code>account_id: "auto"</code>) tidak menemukan akun Flow yang Ready dan kreditnya cukup.</li>
           <li><code>automation_locked_trial</code> — lisensi trial memakai otomasi. Beli lisensi berbayar.</li>
           <li>Hasil tidak muncul — pastikan jendela aplikasi terlihat dan layar menyala, lalu periksa file log di folder hasil.</li>
           <li>Koneksi jarak jauh timeout — periksa Tailscale tersambung, toggle aktif + aplikasi dimulai ulang, dan aturan firewall ada.</li>
