@@ -1622,7 +1622,7 @@ function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript }: { copied
         </div>
         <p>Menjalankan pengirim (<code>Kirim-BatchAssets.ps1</code>) dari PowerShell:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
-        <p>Perintah pertama cukup sekali per jendela PowerShell. Skrip mengirim satu job pada satu waktu dan menunggu hasilnya — jangan menjalankan dua pengirim sekaligus. Tambahkan <code>-PilihOtomatis</code> agar akun tiap job dipilihkan aplikasi berdasar sisa kredit.</p>
+        <p>Perintah pertama cukup sekali per jendela PowerShell. Skrip mengirim satu job pada satu waktu dan menunggu hasilnya — jangan menjalankan dua pengirim sekaligus. Tambahkan <code>-PilihOtomatis</code> agar akun tiap job dipilihkan aplikasi berdasar sisa kredit. Tambahkan <code>-PilihFolder "Segmen_01"</code> untuk memproses hanya folder tertentu (beberapa nama dipisahkan koma). Contoh gabungan: <code>.\Kirim-BatchAssets.ps1 -PilihOtomatis -PilihFolder "Segmen_01"</code>.</p>
       </section>
 
       <section>
@@ -1775,7 +1775,7 @@ function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript }: { copied
         </div>
         <p>Running the sender (<code>Kirim-BatchAssets.ps1</code>) from PowerShell:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
-        <p>The first command is needed only once per PowerShell window. The script sends one job at a time and waits for its result — never run two senders at once. Add <code>-PilihOtomatis</code> to let the app pick the account for each job by remaining credits.</p>
+        <p>The first command is needed only once per PowerShell window. The script sends one job at a time and waits for its result — never run two senders at once. Add <code>-PilihOtomatis</code> to let the app pick the account for each job by remaining credits. Add <code>-PilihFolder "Segmen_01"</code> to process only specific folders (separate multiple names with commas). Combined example: <code>.\Kirim-BatchAssets.ps1 -PilihOtomatis -PilihFolder "Segmen_01"</code>.</p>
       </section>
 
       <section>
