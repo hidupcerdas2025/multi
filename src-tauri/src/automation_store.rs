@@ -63,6 +63,22 @@ pub struct AutomationSettings {
     pub gap_max_secs: u64,
     #[serde(default = "default_daily_cap")]
     pub daily_cap: u32,
+    /// Mode tunggu tuntas (2026-11-28): worker tidak lanjut ke job
+    /// berikutnya sampai skrip halaman job berjalan melaporkan
+    /// selesai (unduh + bacaan akhir tuntas). Bawaan AKTIF — memindah
+    /// akun sebelum unduh selesai membuat unduhan WebView latar
+    /// tersendat (terbukti pada uji sebaran 5 gambar 2026-11-28).
+    #[serde(default = "default_true")]
+    pub wait_for_completion: bool,
+    /// Unduh hasil otomatis oleh skrip halaman. MATI = hasil
+    /// dibiarkan di galeri Flow untuk diunduh manual; job dianggap
+    /// selesai saat generate tuntas. Bawaan AKTIF.
+    #[serde(default = "default_true")]
+    pub auto_download: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_img_model() -> String {
@@ -117,6 +133,8 @@ impl Default for AutomationSettings {
             gap_min_secs: default_gap_min(),
             gap_max_secs: default_gap_max(),
             daily_cap: default_daily_cap(),
+            wait_for_completion: true,
+            auto_download: true,
         }
     }
 }

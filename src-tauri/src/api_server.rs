@@ -459,6 +459,39 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         };
     }
 
+    if method == tiny_http::Method::Post
+        && path.starts_with("/accounts/")
+        && path.ends_with("/report-complete")
+    {
+        // Sinyal selesai dari skrip halaman (flow_script v2.18):
+        // menandai stage job page_done/page_failed. Worker pada mode
+        // tunggu tuntas (setelan panel) menunggu tanda ini sebelum
+        // membuka akun/job berikutnya.
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
+        }
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return error_response(400, "invalid_json"),
+        };
+        let job_id = parsed
+            .get("job_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let ok = parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        if job_id.is_empty() {
+            return error_response(400, "job_invalid");
+        }
+        if jobs::mark_page_result(app, &job_id, ok) {
+            return json_response(200, serde_json::json!({ "ok": true }));
+        }
+        return error_response(404, "job_not_found");
+    }
+
     // Daftar catatan kredit terakhir per akun (fitur baca kredit).
     if method == tiny_http::Method::Get && path == "/credits" {
         let entries: Vec<serde_json::Value> = crate::automation_store::load_credits(app)

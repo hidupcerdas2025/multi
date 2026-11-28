@@ -330,6 +330,9 @@ fn build_job_script<R: Runtime>(app: &AppHandle<R>, job: &Job) -> Result<String,
         // (tombol generate Flow menolak klik JavaScript sintetis).
         "api_base": "http://127.0.0.1:8765",
         "api_token": crate::api_server::read_token(app).unwrap_or_default(),
+        // Setelan panel: unduh otomatis hasil (mati = hasil dibiarkan
+        // di galeri untuk diunduh manual).
+        "auto_download": crate::automation_store::load_settings(app).auto_download,
     });
     let mut script = format!("window.__akariuJob = {params};\n");
     let flow_script_path = app
@@ -400,7 +403,57 @@ fn process_job(app: &AppHandle, job: &mut Job) {
     };
     match eval_on_main_thread(app, job.account_id.clone(), script) {
         Ok(()) => mark(app, job, "done", "script_injected", None),
-        Err(error) => mark(app, job, "failed", "injecting_script", Some(error)),
+        Err(error) => {
+            mark(app, job, "failed", "injecting_script", Some(error));
+            return;
+        }
+    }
+    // Mode tunggu tuntas (setelan panel, bawaan aktif): worker TIDAK
+    // lanjut ke job/akun berikutnya sampai skrip halaman melaporkan
+    // selesai lewat report-complete (stage page_done/page_failed).
+    // Unduhan + bacaan panel akun butuh WebView akun itu tampil;
+    // berpindah akun lebih dulu membuatnya tersendat (terbukti pada
+    // uji sebaran 5 gambar 2026-11-28 malam). Batas 20 menit menjaga
+    // antrean tidak terkunci bila skrip mati tanpa melapor.
+    if crate::automation_store::load_settings(app).wait_for_completion {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20 * 60);
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if let Some(fresh) = load_job(app, &job.id) {
+                if fresh.stage == "page_done" || fresh.stage == "page_failed" {
+                    *job = fresh;
+                    break;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                eprintln!(
+                    "[akariumulti-jobs] wait_for_completion timeout: job {}",
+                    job.id
+                );
+                break;
+            }
+        }
+    }
+}
+
+/// Dicatat skrip halaman lewat POST /accounts/{id}/report-complete:
+/// stage job menjadi page_done (skrip tuntas) atau page_failed
+/// (skrip berhenti karena error). Status API tetap "done" (semantik
+/// lama: suntik berhasil); stage inilah penanda tuntas sesungguhnya
+/// yang ditunggu worker pada mode tunggu tuntas.
+pub fn mark_page_result<R: Runtime>(app: &AppHandle<R>, job_id: &str, ok: bool) -> bool {
+    match load_job(app, job_id) {
+        Some(mut job) => {
+            job.stage = if ok {
+                "page_done".to_string()
+            } else {
+                "page_failed".to_string()
+            };
+            job.updated_at = now_unix();
+            let _ = save_job(app, &job);
+            true
+        }
+        None => false,
     }
 }
 
