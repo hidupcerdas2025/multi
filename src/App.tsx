@@ -1910,7 +1910,7 @@ function AutomationPage() {
           <h2>Default job video</h2>
           <p>Dipakai bila job dari chat tidak menyebut rincian video.</p>
           <label style={AUTO_LABEL_STYLE}>Model</label>
-          <select value={settings.vid_model} onChange={(e) => upd({ vid_model: e.target.value })} style={AUTO_INPUT_STYLE}>
+          <select value={settings.vid_model} onChange={(e) => { const m = e.target.value; if (m !== "Omni 1.2 Flash" && settings.vid_duration > 10) { upd({ vid_model: m, vid_duration: 10 }) } else { upd({ vid_model: m }) } }} style={AUTO_INPUT_STYLE}>
             <option>Omni 1.2 Flash</option>
             <option>Omni 1.1 Flash</option>
             <option>Veo 3.1 - Lite</option>
@@ -1929,11 +1929,14 @@ function AutomationPage() {
           </select>
           <label style={AUTO_LABEL_STYLE}>Durasi (detik)</label>
           <select value={settings.vid_duration} onChange={(e) => upd({ vid_duration: num(e.target.value, 4) })} style={AUTO_INPUT_STYLE}>
-            <option value={4}>4 dtk</option>
-            <option value={6}>6 dtk</option>
-            <option value={8}>8 dtk</option>
-            <option value={10}>10 dtk</option>
+            {[3, 4, 5, 6, 7, 8, 9, 10].map((d) => (
+              <option key={d} value={d}>{d} dtk</option>
+            ))}
+            {[11, 12, 13, 14, 15].map((d) => (
+              <option key={d} value={d} disabled={settings.vid_model !== "Omni 1.2 Flash"}>{d} dtk (Pro)</option>
+            ))}
           </select>
+          <p>Durasi 11–15 dtk hanya untuk Omni 1.2 Flash pada akun Pro; akun gratis berhenti di 10 dtk. Job dengan durasi di luar jangkauan akun berhenti aman dengan pesan jelas, tanpa membakar kredit.</p>
           <label style={AUTO_LABEL_STYLE}>Jumlah hasil</label>
           <select value={settings.vid_count} onChange={(e) => upd({ vid_count: num(e.target.value, 1) })} style={AUTO_INPUT_STYLE}>
             <option value={1}>x1</option>
