@@ -6,6 +6,10 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.19 (2026-11-28): SAKLAR LOG JOB. Bila setelan panel save_job_log
+// MATI (J.save_job_log === false), saveLog() tidak mengunduh file
+// akariu-log ke folder hasil (permintaan user: folder hasil bersih;
+// konsekuensinya job tanpa log tidak bisa ditelusuri). Bawaan aktif.
 // v2.18 (2026-11-28): SINYAL SELESAI + UNDUH OTOMATIS OPSIONAL.
 // Di semua jalan keluar run() skrip kini melaporkan tuntas lewat
 // POST /accounts/{id}/report-complete {job_id, ok} — worker pada mode
@@ -194,6 +198,7 @@
     LOG.push(new Date().toISOString().slice(11, 19) + ' ' + msg);
   }
   function saveLog() {
+    if (J.save_job_log === false) return; // saklar panel: log tidak disimpan
     try {
       var b = new Blob([LOG.join('\n')], { type: 'text/plain' });
       var x = document.createElement('a');
