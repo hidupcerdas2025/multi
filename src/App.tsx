@@ -1520,6 +1520,7 @@ interface AutomationSettings {
   daily_cap: number
   wait_for_completion: boolean
   auto_download: boolean
+  save_job_log: boolean
 }
 
 const AUTO_INPUT_STYLE = {
@@ -2009,6 +2010,19 @@ function AutomationPage() {
           <p style={{ marginTop: "6px" }}>
             Bila dimatikan, hasil dibiarkan di galeri Flow untuk diunduh
             manual; job dianggap selesai sesudah generate tuntas.
+          </p>
+          <label style={{ display: "flex", gap: "10px", alignItems: "center", marginTop: "12px" }}>
+            <input
+              type="checkbox"
+              checked={settings.save_job_log !== false}
+              onChange={(e) => upd({ save_job_log: e.target.checked })}
+            />
+            <span>Simpan file log job (akariu-log)</span>
+          </label>
+          <p style={{ marginTop: "6px" }}>
+            Log adalah catatan langkah tiap job dan bahan utama
+            menelusuri masalah. Bila dimatikan, folder hasil lebih
+            bersih, tetapi job yang bermasalah tidak bisa ditelusuri.
           </p>
         </div>
       </section>
