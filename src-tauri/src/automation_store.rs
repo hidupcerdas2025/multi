@@ -547,3 +547,12 @@ pub fn record_credits<R: Runtime>(
 pub fn get_credits_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<CreditEntry>, String> {
     Ok(load_credits(&app))
 }
+
+/// Skrip pengirim batch Kirim-BatchAssets.ps1, tertanam di aplikasi
+/// (src/batch_script.ps1) supaya pembeli bisa mengunduhnya dari
+/// halaman Panduan. Isi skrip generik: token dibaca dari AppLocalData
+/// mesin pembeli sendiri dan akun dipilih otomatis oleh server.
+#[tauri::command]
+pub fn save_batch_script(path: String) -> Result<(), String> {
+    std::fs::write(&path, include_str!("batch_script.ps1")).map_err(|e| e.to_string())
+}

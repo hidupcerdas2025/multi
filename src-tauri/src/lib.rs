@@ -190,6 +190,7 @@ pub fn run() {
             automation_store::get_warmup_list,
             automation_store::set_account_warmup,
             automation_store::get_credits_list,
+            automation_store::save_batch_script,
             service_store::load_services, // <--- Tambahkan baris ini
             service_store::save_services  // <--- Tambahkan baris ini
         ])
