@@ -20,6 +20,15 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.20 (2026-11-29): VERIFIKASI IDENTITAS TEMPEL. Aset hasil upload
+// kini dikenali dari SRC gambarnya (src baru dibanding potret picker
+// sebelum upload), BUKAN dari teks nama/teks baru - jalan pintas teks
+// terbukti menyambar aset galeri tetangga di proyek ramai (kasus
+// Ijanzahan 2026-11-29: urutan komposer 3-1-2-3, tiap chip bergeser
+// satu berkas). Sesudah tiap berkas tertempel, src chip baru WAJIB
+// sama dengan src aset yang dipilih untuk berkas itu; tidak cocok =
+// job berhenti sebelum generate (tanpa bakar kredit). Pilihan di
+// picker juga dicari ulang berdasar src (identitas), nama cadangan.
 // v2.19 (2026-11-28): SAKLAR LOG JOB. Bila setelan panel save_job_log
 // MATI (J.save_job_log === false), saveLog() tidak mengunduh file
 // akariu-log ke folder hasil (permintaan user: folder hasil bersih;
@@ -591,6 +600,18 @@
       if (s) assetSrcByName[name] = s;
     } catch (e) {}
   }
+  // v2.20: identitas aset = src gambar di dalam opsi picker.
+  function optionSrc(optEl) {
+    try {
+      var im = optEl && optEl.querySelector ? optEl.querySelector('img') : null;
+      return im ? (im.src || im.currentSrc || '') : '';
+    } catch (e) { return ''; }
+  }
+  function findOptionBySrc(src, pool) {
+    if (!src) return null;
+    var list = pool || pickerOptions();
+    return list.find(function (e) { return optionSrc(e) === src; }) || null;
+  }
   // v2.14: catat SUSUNAN AKHIR chip bahan di komposer (kiri -> kanan).
   // Penomoran referensi Flow mengikuti susunan komposer ini. Pada
   // pengukuran terkendali di Ijanzahan (2026-11-26) susunan chip
@@ -627,13 +648,16 @@
         openPickerEl.click();
         await sleep(1500);
       }
+      var chipsBefore = composerImgs();
+      var wantSrc = '';
       var existing = findOptionFor(fd.name);
       if (existing) {
         log('aset sudah ada, dipakai ulang: ' + ctext(existing));
         noteAssetSrc(existing, fd.name);
-        await selectAndAdd(function () { return findOptionFor(fd.name); }, fd.name);
+        wantSrc = optionSrc(existing);
+        await selectAndAdd(function () { return findOptionBySrc(wantSrc) || findOptionFor(fd.name); }, fd.name);
       } else {
-        var beforeKeys = pickerOptions().map(function (e) { return ctext(e); });
+        var beforeSrcs = pickerOptions().map(function (e) { return optionSrc(e); });
         var upBtn = await waitFor(function () {
           return [...document.querySelectorAll('button')].find(function (e) {
             return ctext(e).includes('Upload media');
@@ -650,13 +674,21 @@
           var now = pickerOptions();
           var byName = findOptionFor(fd.name, now);
           if (byName && ctext(byName).indexOf('Mengupload') < 0) return byName;
+          // v2.20: hanya aset ber-src BARU yang boleh dianggap hasil
+          // upload berkas ini. Aset lama yang baru ter-render (daftar
+          // picker virtual) src-nya sudah ada di potret awal, jadi
+          // tidak bisa lagi menyaru sebagai hasil upload.
           return now.find(function (e) {
-            return beforeKeys.indexOf(ctext(e)) < 0 && ctext(e).indexOf('Mengupload') < 0;
+            var s = optionSrc(e);
+            return s && beforeSrcs.indexOf(s) < 0 && ctext(e).indexOf('Mengupload') < 0;
           }) || null;
         }, 60000, 'aset hasil unggahan muncul: ' + fd.name);
         log('aset unggahan muncul: ' + ctext(newOpt));
         noteAssetSrc(newOpt, fd.name);
+        wantSrc = optionSrc(newOpt);
         await selectAndAdd(function () {
+          var bySrc = findOptionBySrc(wantSrc);
+          if (bySrc && ctext(bySrc).indexOf('Mengupload') < 0) return bySrc;
           var f = findOptionFor(fd.name);
           if (f && ctext(f).indexOf('Mengupload') < 0) return f;
           return newOpt;
@@ -668,6 +700,16 @@
         await waitFor(function () {
           return composerImgs().length >= startCount + fi + 1 ? true : null;
         }, 15000, 'gambar tertempel di komposer: ' + fd.name);
+        // v2.20: jumlah benar tidak cukup - chip yang BARU tertempel
+        // harus aset yang dipilih untuk berkas ini (src sama persis).
+        // Tidak cocok = berhenti sebelum generate, tanpa bakar kredit.
+        if (wantSrc) {
+          var freshChips = composerImgs().filter(function (s) { return chipsBefore.indexOf(s) < 0; });
+          if (freshChips.length > 0 && freshChips.indexOf(wantSrc) < 0) {
+            throw new Error('aset tertempel TIDAK COCOK untuk ' + fd.name + ' - job dihentikan sebelum generate');
+          }
+          if (freshChips.length > 0) log('identitas chip terverifikasi untuk: ' + fd.name);
+        }
       }
       log('tertempel di komposer (' + (fi + 1) + '/' + fileDatas.length + '): ' + fd.name);
     }
