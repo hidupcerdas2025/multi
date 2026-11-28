@@ -20,6 +20,16 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.21 (2026-11-29): CARI DULU DI TELUSURI ASET (usul user). Per
+// berkas, skrip kini mengetik nama payload lengkap di kolom pencarian
+// picker (input aria-label "Telusuri aset", terpetakan live lewat
+// probe-telusuri2: nama persis menyaring daftar ke aset itu saja,
+// nama ngawur = 0 opsi, bersihkan = daftar pulih). Ketemu -> pakai
+// ulang TANPA upload; saringan kosong -> upload (jalur v2.20 di
+// daftar penuh sesudah pencarian dibersihkan). Di proyek ramai ini
+// menutup sisa celah salah-sambar: daftar tersaring tidak memuat
+// aset tetangga sama sekali. Plus peringatan di log bila komposer
+// tidak kosong saat job mulai (sisa chip job/uji sebelumnya).
 // v2.20 (2026-11-29): VERIFIKASI IDENTITAS TEMPEL. Aset hasil upload
 // kini dikenali dari SRC gambarnya (src baru dibanding potret picker
 // sebelum upload), BUKAN dari teks nama/teks baru - jalan pintas teks
@@ -612,6 +622,51 @@
     var list = pool || pickerOptions();
     return list.find(function (e) { return optionSrc(e) === src; }) || null;
   }
+  // v2.21: kolom pencarian picker. aria-label persis "Telusuri aset"
+  // (berbeda dari kolom "Telusuri" global milik halaman Flow).
+  function pickerSearchInput() {
+    return document.querySelector('input[aria-label="Telusuri aset"]');
+  }
+  function setSearchValue(el, val) {
+    try {
+      var proto = el.constructor === HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (e) {}
+  }
+  // Ketik nama di Telusuri aset lalu tunggu saringannya stabil.
+  // Hasil: elemen opsi yang cocok (pakai ulang), null (tersaring
+  // kosong = aset belum ada), undefined (kolom tidak tersedia -
+  // pemanggil jatuh ke pindai daftar seperti versi lama).
+  async function pickerSearch(name) {
+    var inp = pickerSearchInput();
+    if (!inp) return undefined;
+    try { inp.focus(); } catch (e) {}
+    setSearchValue(inp, name);
+    var emptyPolls = 0;
+    var t0 = Date.now();
+    while (Date.now() - t0 < 10000) {
+      await sleep(400);
+      var m = findOptionFor(name);
+      if (m && ctext(m).indexOf('Mengupload') < 0) return m;
+      if (pickerOptions().length === 0) {
+        emptyPolls++;
+        if (emptyPolls >= 3) return null;
+      } else {
+        emptyPolls = 0;
+      }
+    }
+    return null;
+  }
+  async function pickerClearSearch() {
+    var inp = pickerSearchInput();
+    if (inp && inp.value) {
+      setSearchValue(inp, '');
+      await sleep(500);
+    }
+  }
   // v2.14: catat SUSUNAN AKHIR chip bahan di komposer (kiri -> kanan).
   // Penomoran referensi Flow mengikuti susunan komposer ini. Pada
   // pengukuran terkendali di Ijanzahan (2026-11-26) susunan chip
@@ -650,13 +705,20 @@
       }
       var chipsBefore = composerImgs();
       var wantSrc = '';
-      var existing = findOptionFor(fd.name);
+      // v2.21: cari dulu lewat Telusuri aset; pindai daftar penuh
+      // hanya bila kolom pencarian tidak tersedia sama sekali.
+      var hit = await pickerSearch(fd.name);
+      var existing = hit || (hit === undefined ? findOptionFor(fd.name) : null);
       if (existing) {
-        log('aset sudah ada, dipakai ulang: ' + ctext(existing));
+        log(hit ? 'ditemukan lewat Telusuri aset, dipakai ulang: ' + ctext(existing) : 'aset sudah ada, dipakai ulang: ' + ctext(existing));
         noteAssetSrc(existing, fd.name);
         wantSrc = optionSrc(existing);
         await selectAndAdd(function () { return findOptionBySrc(wantSrc) || findOptionFor(fd.name); }, fd.name);
       } else {
+        // v2.21: jalur upload berjalan di daftar penuh (terbukti
+        // v2.20) - bersihkan saringan pencarian dulu.
+        await pickerClearSearch();
+        await sleep(800);
         var beforeSrcs = pickerOptions().map(function (e) { return optionSrc(e); });
         var upBtn = await waitFor(function () {
           return [...document.querySelectorAll('button')].find(function (e) {
@@ -712,6 +774,8 @@
         }
       }
       log('tertempel di komposer (' + (fi + 1) + '/' + fileDatas.length + '): ' + fd.name);
+      // v2.21: rapikan pencarian agar berkas berikutnya mulai bersih.
+      await pickerClearSearch();
     }
   }
   // Gambar-gambar di wilayah komposer (leluhur kotak prompt) — bahan
@@ -800,6 +864,7 @@
       if (files.length > 0) {
         banner('JOB ' + J.id.slice(0, 8) + ' unggah ' + files.length + ' file...');
         var imgsBeforeUp = composerImgs();
+        if (imgsBeforeUp.length > 0) log('PERINGATAN: komposer tidak kosong saat job mulai (' + imgsBeforeUp.length + ' chip lama) - chip lama ikut menjadi referensi awal');
         if (J.mode === 'frames_to_video') {
           var awal = await waitFor(function () {
             return [...document.querySelectorAll('button')].find(function (e) { return ctext(e).trim() === 'Awal'; });
