@@ -750,7 +750,7 @@ const visible = useMemo(() => {
               <select 
                 value={newAccountUrl} 
                 onChange={(e) => setNewAccountUrl(e.target.value)}
-                style={{ width: "100%", height: "46px", marginTop: "10px", borderRadius: "10px", background: "#131619", color: "#e8e9e9", border: "1px solid #363a3d", padding: "0 14px" }}
+                style={{ width: "100%", height: "46px", marginTop: "10px", borderRadius: "10px", background: "var(--bg-panel)", color: "var(--text)", border: "1px solid var(--border)", padding: "0 14px" }}
               >
                 <option value="https://flow.google">Google Flow</option>
                 <option value="https://claude.ai">Claude</option>
@@ -809,7 +809,7 @@ const visible = useMemo(() => {
                   if (event.key === "Enter") createService()
                 }}
                 placeholder="URL (misal: chatgpt.com)"
-                style={{ marginTop: "10px", width: "100%", height: "46px", borderRadius: "10px", background: "#131619", color: "#e8e9e9", border: "1px solid #363a3d", padding: "0 14px" }}
+                style={{ marginTop: "10px", width: "100%", height: "46px", borderRadius: "10px", background: "var(--bg-panel)", color: "var(--text)", border: "1px solid var(--border)", padding: "0 14px" }}
               />
 
               {addServiceError && <p className="dialog-error">{addServiceError}</p>}
@@ -839,6 +839,22 @@ function Brand() {
     </div>
   )
 }
+function ThemeToggle() {
+  const [theme, setTheme] = useState<string>(() => {
+    try { return localStorage.getItem("akariumulti-theme") || "dark" } catch { return "dark" }
+  })
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try { localStorage.setItem("akariumulti-theme", theme) } catch { /* abaikan */ }
+  }, [theme])
+  const light = theme === "light"
+  return (
+    <button onClick={() => setTheme(light ? "dark" : "light")}>
+      <span>{light ? "Tema Gelap" : "Tema Terang"}</span>
+    </button>
+  )
+}
+
 function Sidebar({
   view,
   setView,
@@ -895,7 +911,7 @@ function Sidebar({
           </button>
           <button 
             onClick={() => onDeleteService(service.id, service.name)}
-            style={{ background: "transparent", border: "none", color: "#666", width: "30px", padding: 0, cursor: "pointer", fontSize: "12px" }}
+            style={{ background: "transparent", border: "none", color: "var(--text-faint)", width: "30px", padding: 0, cursor: "pointer", fontSize: "12px" }}
             title="Hapus web ini"
           >
             ✕
@@ -903,7 +919,7 @@ function Sidebar({
         </div>
       ))}
 
-      <button disabled={!licensed} onClick={onAddService} style={{ color: "#8a8e91", marginTop: "4px" }}>
+      <button disabled={!licensed} onClick={onAddService} style={{ color: "var(--text-faint)", marginTop: "4px" }}>
         <span>＋ Add Custom Web</span>
       </button>
       <div className="rule" />
@@ -937,6 +953,7 @@ function Sidebar({
         <SidebarIcon name="website" /> <span>Website & Support</span>
       </button>
       {/* Menu Settings dihapus */}
+      <ThemeToggle />
       <div className="side-bottom">
         <div 
           className="avatar" 
@@ -944,10 +961,10 @@ function Sidebar({
             // Jika licensed aktif, pakai gradasi menyala. Jika tidak, pakai warna abu-abu gelap
             background: licensed 
               ? "linear-gradient(135deg, #6366f1 0%, #a855f7 100%)" 
-              : "#2a2d30", 
+              : "var(--border-faint)", 
             
             // Jika licensed aktif, teks putih. Jika tidak, teks abu-abu redup
-            color: licensed ? "white" : "#6c7074", 
+            color: licensed ? "white" : "var(--text-faint)", 
             
             border: "none",
             
@@ -1028,7 +1045,7 @@ function LicensePage({
             placeholder="Enter your license key"
             onKeyDown={(e) => e.key === "Enter" && onActivate()}
             disabled={licenseChecking}
-            style={{ width: "100%", height: "46px", borderRadius: "10px", background: "#131619", color: "#e8e9e9", border: "1px solid #363a3d", padding: "0 14px", marginTop: "10px", marginBottom: "10px" }}
+            style={{ width: "100%", height: "46px", borderRadius: "10px", background: "var(--bg-panel)", color: "var(--text)", border: "1px solid var(--border)", padding: "0 14px", marginTop: "10px", marginBottom: "10px" }}
           />
           <button className="primary wide" onClick={onActivate} disabled={licenseChecking}>
             {licenseChecking ? "Activating…" : "Activate AkariuMulti →"}
@@ -1527,15 +1544,15 @@ const AUTO_INPUT_STYLE = {
   width: "100%",
   height: "46px",
   borderRadius: "10px",
-  background: "#131619",
-  color: "#e8e9e9",
-  border: "1px solid #363a3d",
+  background: "var(--bg-panel)",
+  color: "var(--text)",
+  border: "1px solid var(--border)",
   padding: "0 14px",
 }
 const AUTO_LABEL_STYLE = {
   display: "block",
   fontSize: "12px",
-  color: "#8a8e91",
+  color: "var(--text-faint)",
   marginBottom: "6px",
   marginTop: "12px",
 }
@@ -2369,7 +2386,7 @@ function FlowShell({
           {isFlowAccount && (
             <>
               {!toolOpen && (
-                <span style={{ fontSize: "11px", color: "#f5b942", marginRight: "8px", maxWidth: "150px", lineHeight: 1.2 }}>
+                <span style={{ fontSize: "11px", color: "var(--warn)", marginRight: "8px", maxWidth: "150px", lineHeight: 1.2 }}>
                   ⚠ Buat project dulu, baru buka tool ini
                 </span>
               )}
@@ -2404,7 +2421,7 @@ function FlowShell({
                 .then(() => setTimeout(() => setStatus("Ready"), 1500))
                 .catch(console.error);
             }}
-            style={{ background: "transparent", border: "1px solid #363a3d", color: "#e8e9e9", borderRadius: "6px", padding: "0 12px", marginRight: "10px", cursor: "pointer", display: "flex", alignItems: "center", gap: "6px" }}
+            style={{ background: "transparent", border: "1px solid var(--border)", color: "var(--text)", borderRadius: "6px", padding: "0 12px", marginRight: "10px", cursor: "pointer", display: "flex", alignItems: "center", gap: "6px" }}
             title="Refresh Halaman"
           >
             <span style={{ fontSize: "16px" }}>⟳</span> Refresh
