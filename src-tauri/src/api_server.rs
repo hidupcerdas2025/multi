@@ -407,6 +407,75 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         );
     }
 
+    // Laporan kredit dari flow_script.js v2.17 (fitur baca kredit
+    // 2026-11-28): skrip membaca biaya per generate dari label
+    // flow-credit-cost-label dan saldo dari panel akun Flow, lalu
+    // melapor ke sini. Body: { job_id, cost, balance, refresh } —
+    // field null/kosong tidak menimpa catatan lama (laporan akhir
+    // job hanya membawa saldo terbaru).
+    if method == tiny_http::Method::Post
+        && path.starts_with("/accounts/")
+        && path.ends_with("/report-credits")
+    {
+        let account_id = path
+            .trim_start_matches("/accounts/")
+            .trim_end_matches("/report-credits")
+            .to_string();
+        if account_id.is_empty() || account_id.contains('/') {
+            return error_response(404, "account_not_found");
+        }
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(&body).unwrap_or(serde_json::json!({}));
+        let remaining = parsed.get("balance").and_then(|value| value.as_i64());
+        let last_cost = parsed.get("cost").and_then(|value| value.as_i64());
+        let refresh = parsed
+            .get("refresh")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        return match crate::automation_store::record_credits(
+            app,
+            &account_id,
+            remaining,
+            last_cost,
+            &refresh,
+        ) {
+            Ok(()) => {
+                eprintln!(
+                    "[akariumulti-api] credits {account_id}: sisa={remaining:?} biaya={last_cost:?} refresh={refresh}"
+                );
+                json_response(
+                    200,
+                    serde_json::json!({ "status": "recorded", "account_id": account_id }),
+                )
+            }
+            Err(error) => error_response(500, &error),
+        };
+    }
+
+    // Daftar catatan kredit terakhir per akun (fitur baca kredit).
+    if method == tiny_http::Method::Get && path == "/credits" {
+        let entries: Vec<serde_json::Value> = crate::automation_store::load_credits(app)
+            .iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "account_id": entry.account_id,
+                    "remaining": entry.remaining,
+                    "last_cost": entry.last_cost,
+                    "refresh": entry.refresh,
+                    "at": entry.at,
+                })
+            })
+            .collect();
+        return json_response(200, serde_json::json!({ "credits": entries }));
+    }
+
     // ---- Tahap 3: antrian job ----
 
     if method == tiny_http::Method::Post && path == "/jobs" {

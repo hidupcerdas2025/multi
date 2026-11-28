@@ -189,6 +189,7 @@ pub fn run() {
             automation_store::release_account_quarantine,
             automation_store::get_warmup_list,
             automation_store::set_account_warmup,
+            automation_store::get_credits_list,
             service_store::load_services, // <--- Tambahkan baris ini
             service_store::save_services  // <--- Tambahkan baris ini
         ])

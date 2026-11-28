@@ -423,3 +423,102 @@ pub fn set_account_warmup<R: Runtime>(
 ) -> Result<(), String> {
     set_warmup(&app, &account_id, &status)
 }
+
+// ============================================================
+// Kredit Flow per akun (fitur baca kredit 2026-11-28)
+//
+// flow_script v2.17 membaca biaya per generate (label
+// flow-credit-cost-label) dan saldo sisa (panel akun Flow) lalu
+// melapor lewat POST /accounts/{id}/report-credits. Catatan
+// terakhir per akun disimpan di AppLocalData/automation-credits.json
+// dan ditampilkan panel Otomasi AI di samping hitungan job harian.
+// remaining/last_cost None = belum pernah terbaca untuk akun itu.
+// ============================================================
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CreditEntry {
+    pub account_id: String,
+    #[serde(default)]
+    pub remaining: Option<i64>,
+    #[serde(default)]
+    pub last_cost: Option<i64>,
+    #[serde(default)]
+    pub refresh: String,
+    #[serde(default)]
+    pub at: u64,
+}
+
+fn credits_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .resolve("automation-credits.json", BaseDirectory::AppLocalData)
+        .map_err(|e| e.to_string())
+}
+
+/// Daftar catatan kredit; file tidak ada/korup = daftar kosong.
+pub fn load_credits<R: Runtime>(app: &AppHandle<R>) -> Vec<CreditEntry> {
+    let Ok(file) = credits_path(app) else {
+        return Vec::new();
+    };
+    match fs::read_to_string(&file) {
+        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn save_credits<R: Runtime>(app: &AppHandle<R>, entries: &[CreditEntry]) -> Result<(), String> {
+    let file = credits_path(app)?;
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_file = file.with_extension("tmp");
+    fs::write(
+        &tmp_file,
+        serde_json::to_vec(entries).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::rename(tmp_file, file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Catat laporan kredit dari flow_script. Field yang None/kosong
+/// TIDAK menimpa nilai lama (laporan akhir job hanya membawa saldo,
+/// laporan awal membawa biaya + saldo), jadi gabungan dua laporan
+/// membentuk catatan lengkap terakhir.
+pub fn record_credits<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: &str,
+    remaining: Option<i64>,
+    last_cost: Option<i64>,
+    refresh: &str,
+) -> Result<(), String> {
+    let mut entries = load_credits(app);
+    let mut entry = entries
+        .iter()
+        .find(|e| e.account_id == account_id)
+        .cloned()
+        .unwrap_or(CreditEntry {
+            account_id: account_id.to_string(),
+            remaining: None,
+            last_cost: None,
+            refresh: String::new(),
+            at: 0,
+        });
+    if remaining.is_some() {
+        entry.remaining = remaining;
+    }
+    if last_cost.is_some() {
+        entry.last_cost = last_cost;
+    }
+    if !refresh.is_empty() {
+        entry.refresh = refresh.to_string();
+    }
+    entry.at = now_unix();
+    entries.retain(|e| e.account_id != account_id);
+    entries.push(entry);
+    save_credits(app, &entries)
+}
+
+#[tauri::command]
+pub fn get_credits_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<CreditEntry>, String> {
+    Ok(load_credits(&app))
+}
