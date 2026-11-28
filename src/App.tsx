@@ -1518,6 +1518,8 @@ interface AutomationSettings {
   gap_min_secs: number
   gap_max_secs: number
   daily_cap: number
+  wait_for_completion: boolean
+  auto_download: boolean
 }
 
 const AUTO_INPUT_STYLE = {
@@ -1983,6 +1985,31 @@ function AutomationPage() {
           <input type="number" min={0} value={settings.gap_max_secs} onChange={(e) => upd({ gap_max_secs: num(e.target.value, 480) })} style={AUTO_INPUT_STYLE} />
           <label style={AUTO_LABEL_STYLE}>Maks job per akun per hari</label>
           <input type="number" min={1} value={settings.daily_cap} onChange={(e) => upd({ daily_cap: num(e.target.value, 10) })} style={AUTO_INPUT_STYLE} />
+          <label style={{ display: "flex", gap: "10px", alignItems: "center", marginTop: "14px" }}>
+            <input
+              type="checkbox"
+              checked={settings.wait_for_completion !== false}
+              onChange={(e) => upd({ wait_for_completion: e.target.checked })}
+            />
+            <span>Tunggu job selesai 100% sebelum lanjut ke job/akun berikutnya</span>
+          </label>
+          <p style={{ marginTop: "6px" }}>
+            Bawaan aktif dan disarankan: unduhan serta bacaan akhir job
+            butuh halaman akun itu tampil; berpindah akun lebih dulu
+            membuat unduhan tersendat. Matikan hanya bila paham risikonya.
+          </p>
+          <label style={{ display: "flex", gap: "10px", alignItems: "center", marginTop: "12px" }}>
+            <input
+              type="checkbox"
+              checked={settings.auto_download !== false}
+              onChange={(e) => upd({ auto_download: e.target.checked })}
+            />
+            <span>Unduh hasil otomatis</span>
+          </label>
+          <p style={{ marginTop: "6px" }}>
+            Bila dimatikan, hasil dibiarkan di galeri Flow untuk diunduh
+            manual; job dianggap selesai sesudah generate tuntas.
+          </p>
         </div>
       </section>
 
