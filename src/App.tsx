@@ -9,7 +9,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater"
 import packageJson from "../package.json"
 import { loadAccounts, saveAccounts } from "./services/account-store"
 import { loadServices, saveServices, type CustomService } from "./services/service-store"
-import { AGENT_INSTRUCTIONS } from "./agentInstructions"
+import { AGENT_INSTRUCTIONS, AGENT_INSTRUCTIONS_EN } from "./agentInstructions"
 
 type WarmupEntry = { account_id: string; status: string; at: number }
 type QuarantineRef = { account_id: string }
@@ -1540,19 +1540,9 @@ const AUTO_LABEL_STYLE = {
   marginTop: "12px",
 }
 
-function GuidePage() {
-  const [copied, setCopied] = useState(false)
-  const copyInstructions = async () => {
-    try {
-      await navigator.clipboard.writeText(AGENT_INSTRUCTIONS)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2500)
-    } catch {
-      setCopied(false)
-    }
-  }
+function GuideBodyId({ copied, onCopy }: { copied: boolean; onCopy: () => void }) {
   return (
-    <div className="settings guide">
+    <>
       <section>
         <div className="eyebrow panel-title">MULAI DI SINI</div>
         <p>
@@ -1595,7 +1585,8 @@ function GuidePage() {
           <li><b>Koneksi API</b> — alamat API lokal dan <b>token</b>. Token adalah kunci kendali aplikasi ini: jangan bagikan ke siapa pun. <b>Regenerate</b> mengganti token dan mematikan yang lama seketika.</li>
           <li><b>Folder Hasil</b> — tempat hasil job dan file log <code>akariu-log-*.txt</code> tersimpan.</li>
           <li><b>Default Gambar / Video</b> — model, rasio, resolusi, durasi, jumlah. Nilai pada job selalu menang atas default panel.</li>
-          <li><b>Tempo &amp; Batas Aman</b> — bawaan yang terbukti aman: jeda acak 3–8 menit antar-job per akun, maks 10 job per akun per hari, akun bergiliran. Menaikkan angka ini menaikkan risiko pembatasan Google.</li>
+          <li><b>Kredit Flow</b> — setiap job membaca biaya generate dan sisa kredit akun dari halaman Flow; sisa kredit tampil di panel ini dan di kartu akun. Bila biaya melebihi sisa, job berhenti sebelum generate. Job juga bisa dikirim tanpa akun (<code>account_id: "auto"</code>) untuk dipilihkan akun yang kreditnya cukup.</li>
+          <li><b>Tempo &amp; Batas Aman</b> — bawaan yang terbukti aman: jeda acak 3–8 menit antar-job per akun, maks 10 job per akun per hari, akun bergiliran. Di seksi yang sama ada saklar menunggu job selesai 100% sebelum lanjut, unduh hasil otomatis, dan simpan file log job. Menaikkan angka tempo menaikkan risiko pembatasan Google.</li>
           <li><b>Selama job berjalan</b>: aplikasi tetap berjalan dan jendelanya tetap terlihat di layar — jangan diminimize, layar jangan mati, komputer jangan tidur.</li>
         </ul>
       </section>
@@ -1610,7 +1601,7 @@ function GuidePage() {
         </ul>
         <p>Menjalankan pengirim (<code>Kirim-BatchAssets.ps1</code>) dari PowerShell:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
-        <p>Perintah pertama cukup sekali per jendela PowerShell. Skrip mengirim satu job pada satu waktu dan menunggu hasilnya — jangan menjalankan dua pengirim sekaligus.</p>
+        <p>Perintah pertama cukup sekali per jendela PowerShell. Skrip mengirim satu job pada satu waktu dan menunggu hasilnya — jangan menjalankan dua pengirim sekaligus. Tambahkan <code>-PilihOtomatis</code> agar akun tiap job dipilihkan aplikasi berdasar sisa kredit.</p>
       </section>
 
       <section>
@@ -1648,7 +1639,7 @@ function GuidePage() {
           aturan aman, dan cara membaca status.
         </p>
         <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
-          <button className="primary" onClick={copyInstructions}>{copied ? "Tersalin!" : "Salin Instruksi Agen AI"}</button>
+          <button className="primary" onClick={onCopy}>{copied ? "Tersalin!" : "Salin Instruksi Agen AI"}</button>
         </div>
         <pre className="guide-pre">{AGENT_INSTRUCTIONS}</pre>
       </section>
@@ -1680,6 +1671,174 @@ function GuidePage() {
           sandi Google atau token API Anda ke siapa pun.
         </p>
       </section>
+    </>
+  )
+}
+
+function GuideBodyEn({ copied, onCopy }: { copied: boolean; onCopy: () => void }) {
+  return (
+    <>
+      <section>
+        <div className="eyebrow panel-title">START HERE</div>
+        <p>
+          AkariuMulti is a multi-account manager for any website: every
+          account is a separate profile with its own web address (custom web)
+          and login session. <b>AI Automation</b> is its add-on capability
+          for <b>Google Flow</b> — running image/video jobs through an API,
+          controllable by your own AI assistant or a batch script, with safe
+          pacing and account protection. This page is only available on paid
+          licenses (1 Month, 1 Year, Lifetime).
+        </p>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">ACCOUNTS &amp; LOGIN</div>
+        <ul>
+          <li>Add accounts via <b>Add Account</b>: give it a name, then set its web address — one of the available choices or any custom web. For AI Automation, create the account with the <b>Google Flow</b> web.</li>
+          <li>Login is always done <b>manually by you</b> inside that account (passwords, OTPs, and captchas are never automated). Logins are stored per profile.</li>
+          <li>Flow accounts are recognized by their web address (labs.google/fx/tools/flow or flow.google.com) — your AI agent uses that address to tell Flow accounts apart from other accounts, not their names.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">MANDATORY: WARMING UP NEW FLOW ACCOUNTS</div>
+        <p>
+          A new Google account used for automation right away will almost
+          certainly be flagged for "unusual activity". The rules:
+        </p>
+        <ul>
+          <li>New Flow accounts have the <b>New</b> status. Click <b>Start Warm-up</b>, then for 1–2 days use the account manually: open Flow and make 1–2 generations by hand per day.</li>
+          <li>After that, click <b>Mark as Ready</b>. Only <b>Ready</b> accounts may run jobs — others are refused by the worker with <code>account_not_ready</code>.</li>
+          <li>An account that gets flagged is <b>quarantined</b> automatically. Wait at least 24 hours, make one successful manual generation, then release it from the AI Automation panel, Status Accounts &amp; Jobs section.</li>
+          <li>Do not move accounts between computers and do not use a VPN — changing IPs looks like a hijacked account. One account, one machine, one stable IP.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">AI AUTOMATION PANEL</div>
+        <ul>
+          <li><b>API Connection</b> — the local API address and <b>token</b>. The token is the key that controls this app: never share it with anyone. <b>Regenerate</b> replaces the token and kills the old one instantly.</li>
+          <li><b>Results Folder</b> — where job results and <code>akariu-log-*.txt</code> log files are stored.</li>
+          <li><b>Image / Video Defaults</b> — model, ratio, resolution, duration, count. A value on the job always wins over the panel default.</li>
+          <li><b>Flow Credits</b> — every job reads its generation cost and the account's remaining credits from the Flow page; the balance is shown in this panel and on the account card. If the cost exceeds the balance, the job stops before generating. Jobs can also be sent without an account (<code>account_id: "auto"</code>) to be assigned an account with enough credits.</li>
+          <li><b>Safe Pacing &amp; Limits</b> — proven-safe defaults: a random 3–8 minute gap between jobs per account, max 10 jobs per account per day, accounts take turns. The same section holds the switches to wait until a job is 100% done before continuing, to download results automatically, and to save job log files. Raising the pacing numbers raises the risk of Google restrictions.</li>
+          <li><b>While a job runs</b>: keep the app running and its window visible on screen — do not minimize it, let the screen sleep, or let the computer sleep.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">BATCH PRODUCTION</div>
+        <p>The production folder format — one subfolder = one video:</p>
+        <pre className="guide-pre">{"D:\\batch-video\\\n  video-01\\\n    01_frame-awal.png\n    02_model-karakter.png\n    03_produk.png\n    04_storyboard.png\n    prompt.txt\n  video-02\\\n    ..."}</pre>
+        <ul>
+          <li>The image number prefixes become the reference order in Flow ("referensi image 1", "referensi image 2", etc.) — do not mix them up.</li>
+          <li><code>prompt.txt</code> holds that subfolder's video prompt. Filenames may repeat across subfolders; the sender script handles that safely.</li>
+        </ul>
+        <p>Running the sender (<code>Kirim-BatchAssets.ps1</code>) from PowerShell:</p>
+        <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
+        <p>The first command is needed only once per PowerShell window. The script sends one job at a time and waits for its result — never run two senders at once. Add <code>-PilihOtomatis</code> to let the app pick the account for each job by remaining credits.</p>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">REMOTE ACCESS (TAILSCALE)</div>
+        <p>The full sequence — the example uses a Windows VPS reached over RDP (for a home PC, the sequence is the same). The seller has no access whatsoever to your accounts, token, or data; every buyer pairs their own agent.</p>
+        <ol>
+          <li><b>Phase A — on the VPS, over RDP (once).</b> Install AkariuMulti, activate a paid license, add your Flow accounts, log in to Google one by one, and warm up new accounts. Set the AI Automation panel: results folder, defaults, safe pacing.</li>
+          <li>Install <b>Tailscale</b> on the VPS (the free Personal plan is enough) and sign in with your Tailscale account. The VPS gets a <b>device name</b> and an <b>IP address starting with 100.</b> — note the IP address down.</li>
+          <li>Turn on <b>Remote Access</b> in the AI Automation panel, then <b>restart the app</b>.</li>
+          <li>Create the <b>Windows Firewall</b> rule on the VPS — PowerShell as Administrator, one line: <code>New-NetFirewallRule -DisplayName "AkariuMulti API (Tailscale)" -Direction Inbound -Protocol TCP -LocalPort 8765 -RemoteAddress 100.64.0.0/10 -Action Allow</code>. This step is the one most often missed; without it the agent's connection will time out.</li>
+          <li>Set the VPS to never sleep, keep the desktop session alive, and keep the app running with its window visible. After this phase, RDP is only needed again for Google logins and account warm-ups.</li>
+          <li><b>Phase B — in the Tailscale console (admin.tailscale.com).</b> Open Access controls, then the JSON editor; replace its contents with the policy below (replace the IP with the VPS address from step 2), then save:
+            <pre className="guide-pre">{`{
+  "tagOwners": { "tag:agenai": ["autogroup:admin"] },
+  "hosts": { "pc-akariu": "<IP_TAILSCALE_PC>" },
+  "acls": [
+    { "action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"] },
+    { "action": "accept", "src": ["tag:agenai"], "dst": ["pc-akariu:8765"] }
+  ]
+}`}</pre>
+          </li>
+          <li>Bring your AI agent's device onto the same network and approve the device under Machines.</li>
+          <li>Under Machines, open that agent device, Edit ACL tags, and apply the <code>agenai</code> tag. The tag name is free as long as it matches the policy exactly — the restriction is on the device, so this works for any AI agent. A second agent and beyond simply use the same tag; the rules do not need to change.</li>
+          <li><b>Phase C — token and first test.</b> Copy the API token from the panel's API Connection section, then give your agent three things: the address <code>http://&lt;VPS_IP&gt;:8765</code>, that token, and the AI Agent Instruction sheet from this page. The token is a secret; it can be revoked at any time via Regenerate.</li>
+          <li>Ask the agent to check <code>GET /health</code> — a status ok answer with <code>automation_unlocked: true</code> means the bridge is alive. Continue with one cheap image job on a Ready account and make sure the result file arrives in the VPS results folder. Done: from then on, production is ordered from chat.</li>
+        </ol>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">INSTRUCTIONS FOR YOUR AI AGENT</div>
+        <p>
+          Copy the text below and paste it to your AI agent (Muse or any
+          other agent that can call HTTP), after filling in your PC address
+          and token at the top. It contains: the API endpoints, the job
+          format, the safety rules, and how to read status.
+        </p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={onCopy}>{copied ? "Copied!" : "Copy AI Agent Instructions"}</button>
+        </div>
+        <pre className="guide-pre">{AGENT_INSTRUCTIONS_EN}</pre>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">STATUS &amp; TROUBLESHOOTING</div>
+        <ul>
+          <li><code>account_not_ready</code> — the account is not Ready yet. Warm it up manually, then Mark as Ready.</li>
+          <li><code>account_quarantined</code> / <code>account_warned</code> — the account was flagged by Google. Wait at least 24 hours, make a successful manual generation, release the quarantine from the panel.</li>
+          <li><code>daily_cap_reached</code> — the account's daily cap is reached. Use another Ready account or wait until tomorrow.</li>
+          <li><code>insufficient_credits</code> — the job's cost exceeds that account's remaining Flow credits; the job stopped before generating, no credits burned. Use another account or wait for the credit refresh (its time is shown in the AI Automation panel).</li>
+          <li><code>no_account_available</code> — automatic account selection (<code>account_id: "auto"</code>) found no Flow account that is Ready with enough credits.</li>
+          <li><code>automation_locked_trial</code> — a trial license is using automation. Buy a paid license.</li>
+          <li>No result appears — make sure the app window is visible and the screen is on, then check the log file in the results folder.</li>
+          <li>Remote connection times out — check Tailscale is connected, the toggle is on + the app was restarted, and the firewall rule exists.</li>
+        </ul>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">RISKS &amp; SAFE PRACTICES</div>
+        <p>
+          Automating content creation at volume always carries a risk of
+          restrictions from Google, including account bans. Warm-up and safe
+          pacing reduce that risk substantially, but do not eliminate it. Use
+          accounts you created and control yourself; do not chase volume by
+          raising the pacing beyond the safe defaults. When reporting a
+          problem to the seller, include the app version, the job status, and
+          the log file — never send your Google password or API token to
+          anyone.
+        </p>
+      </section>
+    </>
+  )
+}
+
+function GuidePage() {
+  const [copied, setCopied] = useState(false)
+  const [lang, setLang] = useState<string>(() => {
+    try { return localStorage.getItem("akariumulti-guide-lang") || "id" } catch { return "id" }
+  })
+  const en = lang === "en"
+  const switchLang = (l: string) => {
+    setLang(l)
+    try { localStorage.setItem("akariumulti-guide-lang", l) } catch { /* abaikan */ }
+  }
+  const copyInstructions = async () => {
+    try {
+      await navigator.clipboard.writeText(en ? AGENT_INSTRUCTIONS_EN : AGENT_INSTRUCTIONS)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      setCopied(false)
+    }
+  }
+  return (
+    <div className="settings guide">
+      <section>
+        <div className="eyebrow panel-title">{en ? "LANGUAGE" : "BAHASA"}</div>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className={en ? undefined : "primary"} onClick={() => switchLang("id")}>Bahasa Indonesia</button>
+          <button className={en ? "primary" : undefined} onClick={() => switchLang("en")}>English</button>
+        </div>
+      </section>
+      {en ? <GuideBodyEn copied={copied} onCopy={copyInstructions} /> : <GuideBodyId copied={copied} onCopy={copyInstructions} />}
     </div>
   )
 }
