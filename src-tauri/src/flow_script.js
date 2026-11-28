@@ -20,11 +20,18 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.23 (2026-11-29): LOGGING RUTE PEMILIHAN (isi tempel tidak
+// berubah dari v2.22). Uji Mojisusty benar di layar, tetapi log
+// tidak bisa membuktikan rute mana yang berjalan karena tangkapan
+// src identitas tetap kosong di jalur upload. Kini: jalur upload
+// mencatat 'dipilih lewat Telusuri aset' atau peringatan cadangan,
+// dan setiap berkas yang lolos tanpa pemeriksaan identitas mencatat
+// baris eksplisit 'pemeriksaan identitas dilewati'.
 // v2.22 (2026-11-29): PILIH HASIL UPLOAD JUGA DARI DAFTAR TERSARING.
 // Uji upload bersih di Lonadalja69 membuktikan log bisa tampak
 // sempurna sementara layar salah: keempat upload tercatat muncul
 // dengan nama benar dan hitungan chip pas, tetapi chip pertama
-// gambar galeri dan berkas ke-4 tidak masuk (tertukeer satu langkah).
+// gambar galeri dan berkas ke-4 tidak masuk (tertukar satu langkah).
 // Sebabnya: memilih dari daftar penuh yang sedang bergejolak sesudah
 // upload - simpul DOM picker dipakai ulang saat daftar ter-render
 // ulang, klik mendarat pada aset tetangga; teks+hitungan tidak bisa
@@ -767,10 +774,12 @@
         // dari elemen yang stabil.
         var hit2 = await pickerSearch(fd.name);
         if (hit2) {
+          log('hasil upload dipilih lewat Telusuri aset: ' + fd.name);
           noteAssetSrc(hit2, fd.name);
           wantSrc = optionSrc(hit2);
           await selectAndAdd(function () { return findOptionFor(fd.name); }, fd.name);
         } else {
+          log('PERINGATAN: pencarian sesudah upload gagal untuk ' + fd.name + ' - memakai cadangan daftar penuh');
           noteAssetSrc(newOpt, fd.name);
           wantSrc = optionSrc(newOpt);
           await selectAndAdd(function () {
@@ -797,6 +806,8 @@
             throw new Error('aset tertempel TIDAK COCOK untuk ' + fd.name + ' - job dihentikan sebelum generate');
           }
           if (freshChips.length > 0) log('identitas chip terverifikasi untuk: ' + fd.name);
+        } else {
+          log('pemeriksaan identitas dilewati: src tidak terbaca untuk ' + fd.name);
         }
       }
       log('tertempel di komposer (' + (fi + 1) + '/' + fileDatas.length + '): ' + fd.name);
