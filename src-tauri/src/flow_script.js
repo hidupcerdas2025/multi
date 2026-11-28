@@ -6,6 +6,16 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.18 (2026-11-28): SINYAL SELESAI + UNDUH OTOMATIS OPSIONAL.
+// Di semua jalan keluar run() skrip kini melaporkan tuntas lewat
+// POST /accounts/{id}/report-complete {job_id, ok} — worker pada mode
+// tunggu tuntas (setelan panel wait_for_completion, bawaan aktif)
+// menunggu sinyal ini sebelum membuka akun/job berikutnya, karena
+// unduhan WebView latar tersendat (uji sebaran 5 gambar 2026-11-28:
+// unduhan tertahan sampai akun dibuka manual). Bila setelan panel
+// auto_download MATI (J.auto_download === false), fase unduh dilewati:
+// skrip menunggu sinyal persen selesai saja, hasil dibiarkan di
+// galeri untuk diunduh manual, lalu tetap membaca ulang saldo.
 // v2.17 (2026-11-28): BACA KREDIT FLOW (pemetaan live 2026-11-28,
 // probe dump-kredit 1-4 di Gisanvutin). Sesudah setelan job terpasang,
 // biaya dibaca dari elemen flow-credit-cost-label ("Pembuatan akan
@@ -299,6 +309,22 @@
       log('kredit: laporan terkirim ke API (biaya ' + cost + ', saldo ' + (bal ? bal.balance : '?') + ')');
     } catch (e) {
       log('kredit: gagal melapor ke API: ' + e.message);
+    }
+  }
+  // v2.18: sinyal tuntas untuk worker mode tunggu-tuntas. Dipanggil
+  // di SEMUA jalan keluar run() (sukses, uji upload, observasi, error)
+  // supaya worker tidak menunggu sampai batas waktu bila skrip sudah
+  // selesai/berhenti.
+  async function reportJobDone(ok, errMsg) {
+    try {
+      await fetch(J.api_base + '/accounts/' + J.account_id + '/report-complete', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + J.api_token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job_id: J.id, ok: !!ok, error: errMsg ? String(errMsg).slice(0, 200) : '' })
+      });
+      log('sinyal selesai terkirim (ok=' + !!ok + ')');
+    } catch (e) {
+      log('sinyal selesai gagal terkirim: ' + e.message);
     }
   }
   async function trustedClick(el) {
@@ -739,6 +765,7 @@
       if (STOP_AFTER_UPLOAD) {
         log('MODE UJI UPLOAD: prompt & generate dilewati - job berhenti di sini (tanpa bakar kredit)');
         saveLog();
+        await reportJobDone(true);
         banner('JOB ' + J.id.slice(0, 8) + ' UJI UPLOAD selesai - periksa log susunan komposer', true);
         return;
       }
@@ -950,6 +977,7 @@
           log('obs video=' + vids.length + ' [' + vids.join(' ; ') + '] img=' + document.querySelectorAll('img').length + ' menuitem=' + document.querySelectorAll('[role="menuitem"]').length + ' pct=[' + pcts + '] kw=[' + kw + ']');
         }
         saveLog();
+        await reportJobDone(true);
         banner('JOB ' + J.id.slice(0, 8) + ' OBSERVASI selesai - kirim file akariu-log ke Mumus', true);
         return;
       }
@@ -972,6 +1000,24 @@
       var evalStart = 0;
       var sawAnyTarget = false;
       var doneQuiet = 0;
+      // v2.18: unduh otomatis MATI (setelan panel) — tunggu sinyal
+      // persen selesai saja, lalu tandai fase unduh terlewati; hasil
+      // tetap di galeri untuk diunduh manual.
+      if (J.auto_download === false) {
+        log('unduh otomatis MATI (setelan panel): menunggu generate selesai tanpa mengunduh');
+        var offSeen = false;
+        var offQuiet = 0;
+        while (Date.now() < deadline) {
+          await sleep(4000);
+          await abortIfWarned('saat menunggu hasil (unduh mati)');
+          var pctOff = (document.body.innerText || '').match(/\d{1,3}\s?%/g);
+          if (pctOff) { offSeen = true; offQuiet = 0; continue; }
+          if (offSeen) { offQuiet++; if (offQuiet >= 2) break; }
+          else if (Date.now() - startWait > 120 * 1000) break;
+        }
+        downloaded = true;
+        banner('JOB ' + J.id.slice(0, 8) + ' generate selesai (unduh otomatis mati) - hasil di galeri Flow', true);
+      }
       while (Date.now() < deadline && !downloaded) {
         await sleep(4000);
         // Peringatan bisa muncul kapan saja selama menunggu (itulah
@@ -1131,9 +1177,11 @@
       var creditBalAfter = await readCreditBalance();
       if (creditBalAfter) await reportCredits(null, creditBalAfter);
       saveLog();
+      await reportJobDone(true);
     } catch (err) {
       log('ERROR: ' + err.message);
       saveLog();
+      await reportJobDone(false, err.message);
       banner('JOB ' + J.id.slice(0, 8) + ' ERROR: ' + err.message);
     }
   })();
