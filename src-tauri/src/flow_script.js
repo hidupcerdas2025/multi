@@ -1,3 +1,17 @@
+// =====================================================================
+// AkariuMulti - Perangkat Lunak Proprietary / Proprietary Software
+// (c) 2026 AkariuMulti (akariu.my.id). Seluruh hak cipta dilindungi.
+//
+// Berkas ini adalah bagian dari AkariuMulti, perangkat lunak
+// komersial berlisensi. Dilarang menyalin, membongkar (reverse
+// engineer), memodifikasi, atau mendistribusikan berkas ini di luar
+// penggunaan aplikasi AkariuMulti berlisensi. Pelanggaran dapat
+// dikenai sanksi sesuai hukum hak cipta yang berlaku.
+//
+// This file is part of AkariuMulti, licensed commercial software.
+// Copying, reverse engineering, modifying, or distributing this file
+// outside a licensed AkariuMulti installation is prohibited.
+// =====================================================================
 // flow_script.js — Skrip otomasi Google Flow untuk AkariuMulti.
 // Sejak Tahap 5 file ini DITANAM di binary aplikasi (src-tauri/src/
 // flow_script.js, dibaca jobs.rs lewat include_str!) — user tidak
