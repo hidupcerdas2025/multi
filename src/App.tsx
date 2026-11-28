@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { getVersion } from "@tauri-apps/api/app"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { invoke } from "@tauri-apps/api/core"
-import { open as openFolderDialog } from "@tauri-apps/plugin-dialog"
+import { open as openFolderDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog"
 import { PhysicalSize } from "@tauri-apps/api/dpi"
 import { relaunch } from "@tauri-apps/plugin-process"
 import { check, type Update } from "@tauri-apps/plugin-updater"
@@ -1557,7 +1557,7 @@ const AUTO_LABEL_STYLE = {
   marginTop: "12px",
 }
 
-function GuideBodyId({ copied, onCopy }: { copied: boolean; onCopy: () => void }) {
+function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void }) {
   return (
     <>
       <section>
@@ -1616,6 +1616,10 @@ function GuideBodyId({ copied, onCopy }: { copied: boolean; onCopy: () => void }
           <li>Awalan nomor gambar menjadi urutan referensi di Flow ("referensi image 1", "referensi image 2", dst.) — jangan sampai tertukar.</li>
           <li><code>prompt.txt</code> berisi prompt video subfolder itu. Nama file boleh sama antar-subfolder; skrip pengirim menanganinya dengan aman.</li>
         </ul>
+        <p>Belum punya skrip pengirimnya? Unduh di sini dan simpan di tempat yang mudah dijangkau (misalnya folder pengguna Anda):</p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={onDownloadScript}>{scriptSaved ? "Tersimpan!" : "Unduh Kirim-BatchAssets.ps1"}</button>
+        </div>
         <p>Menjalankan pengirim (<code>Kirim-BatchAssets.ps1</code>) dari PowerShell:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
         <p>Perintah pertama cukup sekali per jendela PowerShell. Skrip mengirim satu job pada satu waktu dan menunggu hasilnya — jangan menjalankan dua pengirim sekaligus. Tambahkan <code>-PilihOtomatis</code> agar akun tiap job dipilihkan aplikasi berdasar sisa kredit.</p>
@@ -1692,7 +1696,7 @@ function GuideBodyId({ copied, onCopy }: { copied: boolean; onCopy: () => void }
   )
 }
 
-function GuideBodyEn({ copied, onCopy }: { copied: boolean; onCopy: () => void }) {
+function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void }) {
   return (
     <>
       <section>
@@ -1751,6 +1755,10 @@ function GuideBodyEn({ copied, onCopy }: { copied: boolean; onCopy: () => void }
           <li>The image number prefixes become the reference order in Flow ("referensi image 1", "referensi image 2", etc.) — do not mix them up.</li>
           <li><code>prompt.txt</code> holds that subfolder's video prompt. Filenames may repeat across subfolders; the sender script handles that safely.</li>
         </ul>
+        <p>Don't have the sender script yet? Download it here and save it somewhere easy to reach (for example your user folder):</p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={onDownloadScript}>{scriptSaved ? "Saved!" : "Download Kirim-BatchAssets.ps1"}</button>
+        </div>
         <p>Running the sender (<code>Kirim-BatchAssets.ps1</code>) from PowerShell:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
         <p>The first command is needed only once per PowerShell window. The script sends one job at a time and waits for its result — never run two senders at once. Add <code>-PilihOtomatis</code> to let the app pick the account for each job by remaining credits.</p>
@@ -1846,6 +1854,18 @@ function GuidePage() {
       setCopied(false)
     }
   }
+  const [scriptSaved, setScriptSaved] = useState(false)
+  const downloadScript = async () => {
+    try {
+      const path = await saveFileDialog({ defaultPath: "Kirim-BatchAssets.ps1", filters: [{ name: "PowerShell Script", extensions: ["ps1"] }] })
+      if (!path) return
+      await invoke("save_batch_script", { path })
+      setScriptSaved(true)
+      setTimeout(() => setScriptSaved(false), 2500)
+    } catch {
+      setScriptSaved(false)
+    }
+  }
   return (
     <div className="settings guide">
       <section>
@@ -1855,7 +1875,7 @@ function GuidePage() {
           <button className={en ? "primary" : undefined} onClick={() => switchLang("en")}>English</button>
         </div>
       </section>
-      {en ? <GuideBodyEn copied={copied} onCopy={copyInstructions} /> : <GuideBodyId copied={copied} onCopy={copyInstructions} />}
+      {en ? <GuideBodyEn copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} /> : <GuideBodyId copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} />}
     </div>
   )
 }
