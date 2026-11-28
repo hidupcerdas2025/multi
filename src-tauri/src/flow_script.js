@@ -20,6 +20,19 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.22 (2026-11-29): PILIH HASIL UPLOAD JUGA DARI DAFTAR TERSARING.
+// Uji upload bersih di Lonadalja69 membuktikan log bisa tampak
+// sempurna sementara layar salah: keempat upload tercatat muncul
+// dengan nama benar dan hitungan chip pas, tetapi chip pertama
+// gambar galeri dan berkas ke-4 tidak masuk (tertukeer satu langkah).
+// Sebabnya: memilih dari daftar penuh yang sedang bergejolak sesudah
+// upload - simpul DOM picker dipakai ulang saat daftar ter-render
+// ulang, klik mendarat pada aset tetangga; teks+hitungan tidak bisa
+// melihatnya, dan tangkapan src untuk verifikasi identitas pulang
+// kosong di kondisi bergejolak itu. Obatnya: sesudah upload selesai,
+// pemilihan dilakukan dari daftar tersaring Telusuri aset (persis
+// jalur pakai ulang v2.21 yang terbukti) - semua kandidat di sana
+// berkas yang sama, dan src identitas tertangkap dari elemen stabil.
 // v2.21 (2026-11-29): CARI DULU DI TELUSURI ASET (usul user). Per
 // berkas, skrip kini mengetik nama payload lengkap di kolom pencarian
 // picker (input aria-label "Telusuri aset", terpetakan live lewat
@@ -746,15 +759,28 @@
           }) || null;
         }, 60000, 'aset hasil unggahan muncul: ' + fd.name);
         log('aset unggahan muncul: ' + ctext(newOpt));
-        noteAssetSrc(newOpt, fd.name);
-        wantSrc = optionSrc(newOpt);
-        await selectAndAdd(function () {
-          var bySrc = findOptionBySrc(wantSrc);
-          if (bySrc && ctext(bySrc).indexOf('Mengupload') < 0) return bySrc;
-          var f = findOptionFor(fd.name);
-          if (f && ctext(f).indexOf('Mengupload') < 0) return f;
-          return newOpt;
-        }, fd.name);
+        // v2.22: jangan memilih dari daftar penuh yang bergejolak
+        // sesudah upload (klik bisa mendarat di aset tetangga karena
+        // simpul DOM dipakai ulang). Pilih dari daftar TERSARING
+        // Telusuri aset seperti jalur pakai ulang: semua kandidat
+        // di sana berkas yang sama, dan src identitas tertangkap
+        // dari elemen yang stabil.
+        var hit2 = await pickerSearch(fd.name);
+        if (hit2) {
+          noteAssetSrc(hit2, fd.name);
+          wantSrc = optionSrc(hit2);
+          await selectAndAdd(function () { return findOptionFor(fd.name); }, fd.name);
+        } else {
+          noteAssetSrc(newOpt, fd.name);
+          wantSrc = optionSrc(newOpt);
+          await selectAndAdd(function () {
+            var bySrc = findOptionBySrc(wantSrc);
+            if (bySrc && ctext(bySrc).indexOf('Mengupload') < 0) return bySrc;
+            var f = findOptionFor(fd.name);
+            if (f && ctext(f).indexOf('Mengupload') < 0) return f;
+            return newOpt;
+          }, fd.name);
+        }
       }
       // Verifikasi per berkas (mode frame dikecualikan: verifikasinya
       // tetap di pemanggil seperti versi terbukti sebelumnya).
