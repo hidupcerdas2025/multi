@@ -1692,6 +1692,20 @@ function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript }: { copied
           sandi Google atau token API Anda ke siapa pun.
         </p>
       </section>
+
+      <section>
+        <div className="eyebrow panel-title">HAK KEKAYAAN INTELEKTUAL</div>
+        <p>
+          AkariuMulti — termasuk skrip otomasi dan skrip batch yang tertanam
+          di dalamnya — adalah perangkat lunak proprietary milik AkariuMulti
+          dan dilindungi hukum hak cipta. Lisensi Anda memberi hak untuk
+          MEMAKAI aplikasi ini; lisensi tidak memberi hak untuk membongkar,
+          memodifikasi, mengekstrak skrip di dalamnya, mengakali mekanisme
+          lisensinya, atau mendistribusikan ulang aplikasi maupun bagian
+          apa pun darinya. Salinan yang diperoleh bukan dari penjual resmi
+          adalah salinan tidak berlisensi.
+        </p>
+      </section>
     </>
   )
 }
@@ -1829,6 +1843,20 @@ function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript }: { copied
           problem to the seller, include the app version, the job status, and
           the log file — never send your Google password or API token to
           anyone.
+        </p>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">INTELLECTUAL PROPERTY</div>
+        <p>
+          AkariuMulti — including the automation and batch scripts embedded
+          in it — is proprietary software owned by AkariuMulti and protected
+          by copyright law. Your license grants you the right to USE this
+          application; it does not grant any right to reverse engineer,
+          modify, or extract the scripts inside it, to circumvent its
+          licensing mechanisms, or to redistribute the application or any
+          part of it. A copy obtained from anyone other than the official
+          seller is an unlicensed copy.
         </p>
       </section>
     </>
