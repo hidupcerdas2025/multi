@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use tauri::path::BaseDirectory;
 use tauri::webview::WebviewBuilder;
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl};
 #[allow(dead_code)]
 const GOOGLE_FLOW_URL: &str = "https://flow.google";
 const WEBVIEW_LABEL_PREFIX: &str = "google-flow";
@@ -395,7 +395,18 @@ pub fn open_default_bounds<R: Runtime>(
     if width <= 0.0 {
         return Err("main window too small for default WebView bounds".to_string());
     }
-    open(app, account_id, url, x, y, width, height)
+    let account_id_for_event = account_id.clone();
+    let result = open(app, account_id, url, x, y, width, height);
+    if result.is_ok() {
+        // Jalur API/worker membuka WebView dengan bounds rumus di atas
+        // layar apa pun yang sedang tampil, sehingga halaman tampak
+        // melayang menutupi aplikasi. Beri tahu frontend agar berpindah
+        // ke layar Flow akun ini (sama seperti klik manual); FlowShell
+        // lalu memasang ulang WebView pada bounds layout yang sebenarnya
+        // (di bawah toolbar). Kegagalan emit tidak menggagalkan buka.
+        let _ = app.emit("akariu-open-account", &account_id_for_event);
+    }
+    result
 }
 
 // ============================================================
