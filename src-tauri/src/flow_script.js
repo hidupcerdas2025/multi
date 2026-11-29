@@ -20,6 +20,22 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.27 (2026-11-29): KLIK PICKER BISA LANGSUNG MENEMPELKAN ASET.
+// Job c655b689 (Lonadalja69, berkas folder Canvas baru) gagal di
+// selectAndAdd: klik percobaan 1 tidak mengaktifkan tombol
+// Tambahkan, lalu elemen hilang dari picker. Job UJI sesudahnya
+// membuktikan klik itu sebenarnya MENEMPELKAN berkas ke-1 ke
+// komposer (gerbang komposer menemukan 1 chip tertinggal) - klik
+// pada opsi picker bisa langsung menempelkan aset tanpa lewat
+// tombol Tambahkan, sesuai pengamatan user 2026-11-29 pagi.
+// Perbaikan: (1) selectAndAdd menerima pemeriksa chip - bila
+// jumlah chip komposer bertambah sesudah klik, itu keberhasilan;
+// verifikasi identitas src oleh pemanggil tetap menjaga bila
+// yang menempel aset tetangga. (2) Percobaan ulang selectAndAdd
+// memasang ulang saringan Telusuri aset sebelum mencari elemen
+// (daftar bisa ter-render ulang dan saringan tereset sesudah
+// klik). (3) Jalur sesudah-upload memakai getter src-dulu seperti
+// jalur cadangan, plus jeda stabilisasi sesudah aset ditemukan.
 // v2.26 (2026-11-29): perbaikan arah peta nama di composerMatchesJob
 // (assetSrcByName memetakan nama -> src; v2.25 menulisnya terbalik
 // sehingga baris susunan komposer pada jalur cocok tampil src
@@ -629,8 +645,14 @@
   // seleksi = tombol "Tambahkan ke perintah" menjadi aktif. Elemen
   // dicari ulang segar tiap percobaan karena daftar picker ter-render
   // ulang sesudah tiap penambahan (elemen lama bisa basi/meleset).
-  async function selectAndAdd(getEl, name) {
+  async function selectAndAdd(getEl, name, attachedCheck) {
     for (var attempt = 1; attempt <= 3; attempt++) {
+      if (attempt > 1) {
+        // v2.27: pasang ulang saringan pencarian sebelum mencari
+        // elemen lagi - daftar picker bisa ter-render ulang sesudah
+        // klik dan saringannya ikut tereset.
+        await pickerSearch(name);
+      }
       var el = getEl();
       if (!el) throw new Error('aset tidak ditemukan di picker: ' + name);
       try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
@@ -641,6 +663,14 @@
         add.click();
         log('Tambahkan ke perintah diklik untuk: ' + name + (attempt > 1 ? ' (percobaan ke-' + attempt + ')' : ''));
         await sleep(1200);
+        return;
+      }
+      // v2.27: klik opsi kadang langsung menempelkan aset ke
+      // komposer tanpa tombol Tambahkan - chip bertambah berarti
+      // berhasil (identitasnya diverifikasi pemanggil lewat src).
+      if (attachedCheck && attachedCheck()) {
+        log('klik langsung menempelkan aset tanpa tombol Tambahkan: ' + name);
+        await sleep(800);
         return;
       }
       log('klik belum menyeleksi ' + name + ' (percobaan ' + attempt + ') - cari ulang elemen');
@@ -809,7 +839,7 @@
         log(hit ? 'ditemukan lewat Telusuri aset, dipakai ulang: ' + ctext(existing) : 'aset sudah ada, dipakai ulang: ' + ctext(existing));
         noteAssetSrc(existing, fd.name);
         wantSrc = optionSrc(existing);
-        await selectAndAdd(function () { return findOptionBySrc(wantSrc) || findOptionFor(fd.name); }, fd.name);
+        await selectAndAdd(function () { return findOptionBySrc(wantSrc) || findOptionFor(fd.name); }, fd.name, function () { return composerImgs().length > chipsBefore.length; });
       } else {
         // v2.21: jalur upload berjalan di daftar penuh (terbukti
         // v2.20) - bersihkan saringan pencarian dulu.
@@ -853,7 +883,8 @@
           log('hasil upload dipilih lewat Telusuri aset: ' + fd.name);
           noteAssetSrc(hit2, fd.name);
           wantSrc = optionSrc(hit2);
-          await selectAndAdd(function () { return findOptionFor(fd.name); }, fd.name);
+          await sleep(500);
+          await selectAndAdd(function () { return findOptionBySrc(wantSrc) || findOptionFor(fd.name); }, fd.name, function () { return composerImgs().length > chipsBefore.length; });
         } else {
           log('PERINGATAN: pencarian sesudah upload gagal untuk ' + fd.name + ' - memakai cadangan daftar penuh');
           noteAssetSrc(newOpt, fd.name);
@@ -864,7 +895,7 @@
             var f = findOptionFor(fd.name);
             if (f && ctext(f).indexOf('Mengupload') < 0) return f;
             return newOpt;
-          }, fd.name);
+          }, fd.name, function () { return composerImgs().length > chipsBefore.length; });
         }
       }
       // Verifikasi per berkas (mode frame dikecualikan: verifikasinya
