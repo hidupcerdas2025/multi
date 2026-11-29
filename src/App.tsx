@@ -2437,11 +2437,40 @@ function FlowShell({
     const observer = new ResizeObserver(syncBounds)
     observer.observe(container)
     syncBounds()
+    // ResizeObserver hanya bereaksi pada perubahan UKURAN host, bukan
+    // pergeseran POSISI (mis. tinggi flow-bar berubah sesudah mount
+    // karena isinya baru selesai digambar). Cek ulang berkala singkat
+    // sesudah mount menutup celah itu.
+    const settleTimers = [window.setTimeout(syncBounds, 400), window.setTimeout(syncBounds, 1500)]
     return () => {
       observer.disconnect()
       container.removeEventListener("akariumulti-webview-ready", onReady)
+      settleTimers.forEach((timer) => window.clearTimeout(timer))
     }
   }, [navigatorOpen, fullView])
+  // Buka dari jalur API/worker menempatkan WebView pada bounds rumus
+  // terlebih dulu. Bila layar Flow akun ini SUDAH tampil (akun dan
+  // view tidak berubah), tidak ada mount ulang yang memasang bounds
+  // layout — jadi selaraskan langsung dari event-nya di sini.
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    void listen<string>("akariu-open-account", (event) => {
+      if (event.payload !== account.id) return
+      const rect = containerRef.current?.getBoundingClientRect()
+      if (!rect) return
+      void invoke("resize_google_flow", { accountId: account.id, x: rect.left, y: rect.top, width: rect.width, height: rect.height })
+    })
+      .then((fn) => {
+        if (cancelled) fn()
+        else unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [account.id])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && fullView) onToggleFullView()
