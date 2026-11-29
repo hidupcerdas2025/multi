@@ -2476,6 +2476,28 @@ function FlowShell({
       unlisten?.()
     }
   }, [account.id])
+  // Pengawas posisi: sebagian perubahan keadaan tidak memancarkan
+  // event apa pun yang didengar mekanisme sinkronisasi di atas
+  // (pemulihan scroll oleh browser, perubahan DPI/monitor, dsb.),
+  // sehingga bounds WebView bisa tertinggal dan menimpa flow-bar
+  // tanpa ada pemicu perbaikan. Periksa rect host secara berkala
+  // selama layar Flow tampil: koreksi setiap pergeseran, dan paksa
+  // kirim ulang tiap ±6 detik untuk berjaga bila sebuah resize
+  // pernah terlewat di sisi Rust.
+  useEffect(() => {
+    let lastKey = ""
+    let ticks = 0
+    const timer = window.setInterval(() => {
+      const rect = containerRef.current?.getBoundingClientRect()
+      if (!rect) return
+      ticks += 1
+      const key = `${rect.left}|${rect.top}|${rect.width}|${rect.height}`
+      if (key === lastKey && ticks % 8 !== 0) return
+      lastKey = key
+      void invoke("resize_google_flow", { accountId: account.id, x: rect.left, y: rect.top, width: rect.width, height: rect.height })
+    }, 750)
+    return () => window.clearInterval(timer)
+  }, [account.id])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && fullView) onToggleFullView()
