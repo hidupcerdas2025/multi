@@ -20,6 +20,11 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.26 (2026-11-29): perbaikan arah peta nama di composerMatchesJob
+// (assetSrcByName memetakan nama -> src; v2.25 menulisnya terbalik
+// sehingga baris susunan komposer pada jalur cocok tampil src
+// mentah - fungsi cocoknya sendiri tidak terpengaruh, terbukti
+// lulus uji v2.25 di Gisanvutin).
 // v2.25 (2026-11-29): IDENTITAS CHIP DIBACA DARI GALERI PROYEK.
 // Cara v2.24 (cocokkan src chip dengan hasil Telusuri aset) gugur
 // di uji A': aset yang sedang terpasang di komposer TIDAK muncul
@@ -754,7 +759,7 @@
         log('cek komposer: chip posisi ' + (ci + 1) + ' adalah "' + (nm || '?') + '", bukan "' + fileDatas[ci].name + '"');
         return false;
       }
-      assetSrcByName[chipSrcs[ci]] = fileDatas[ci].name;
+      assetSrcByName[fileDatas[ci].name] = chipSrcs[ci];
     }
     return true;
   }
