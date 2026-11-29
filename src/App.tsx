@@ -2436,6 +2436,10 @@ function FlowShell({
     container.addEventListener("akariumulti-webview-ready", onReady)
     const observer = new ResizeObserver(syncBounds)
     observer.observe(container)
+    // WebView bawaan terkunci ke jendela dan tidak mengikuti scroll
+    // halaman aplikasi; tanpa ini, sekali halaman bergeser, posisi
+    // WebView tertinggal dan menimpa flow-bar sampai ada resize.
+    window.addEventListener("scroll", syncBounds, { passive: true })
     syncBounds()
     // ResizeObserver hanya bereaksi pada perubahan UKURAN host, bukan
     // pergeseran POSISI (mis. tinggi flow-bar berubah sesudah mount
@@ -2445,6 +2449,7 @@ function FlowShell({
     return () => {
       observer.disconnect()
       container.removeEventListener("akariumulti-webview-ready", onReady)
+      window.removeEventListener("scroll", syncBounds)
       settleTimers.forEach((timer) => window.clearTimeout(timer))
     }
   }, [navigatorOpen, fullView])
