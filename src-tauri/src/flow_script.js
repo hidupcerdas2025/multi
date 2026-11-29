@@ -20,6 +20,16 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.24 (2026-11-29): CEK KOMPOSER SEBELUM MENEMPEL. Batch produksi
+// pagi 2026-11-29 membuktikan peringatan komposer kotor tidak cukup:
+// skrip menumpuk bahan di atas chip sisa uji - 1 job gagal di tengah
+// (Mojisusty), 1 job gagal upload (Gisanvutin). Kini untuk mode
+// non-frame: komposer tidak kosong -> periksa per posisi lewat src
+// Telusuri aset; isinya PERSIS bahan job ini dengan urutan sama ->
+// tempel dilewati, langsung prompt/generate; selain itu job BERHENTI
+// sebelum generate dengan error jelas. Job tanpa bahan (teks) yang
+// menemukan chip di komposer juga berhenti - chip asing tidak boleh
+// ikut menjadi referensi diam-diam.
 // v2.23 (2026-11-29): LOGGING RUTE PEMILIHAN (isi tempel tidak
 // berubah dari v2.22). Uji Mojisusty benar di layar, tetapi log
 // tidak bisa membuktikan rute mana yang berjalan karena tangkapan
@@ -687,6 +697,45 @@
       await sleep(500);
     }
   }
+  // v2.24: benar bila chip komposer (daftar src berurutan) persis
+  // bahan job ini. Per berkas: saring picker lewat Telusuri aset,
+  // kumpulkan src SEMUA salinan berkas itu di pustaka; chip pada
+  // posisi yang sama harus salah satu salinan tersebut. Sekalian
+  // catat pemetaan src->nama agar log susunan komposer terbaca.
+  async function composerMatchesJob(openPickerEl, fileDatas, chipSrcs) {
+    if (!openPickerEl) return false;
+    if (chipSrcs.length !== fileDatas.length) {
+      log('cek komposer: jumlah chip ' + chipSrcs.length + ' != jumlah bahan job ' + fileDatas.length);
+      return false;
+    }
+    openPickerEl.scrollIntoView({ block: 'center' });
+    await sleep(300);
+    await trustedClick(openPickerEl);
+    var opened = await waitFor(function () { return pickerOptions().length > 0 ? true : null; }, 8000, 'picker terbuka untuk cek komposer').catch(function (e) { return null; });
+    if (!opened) { log('cek komposer: picker tidak terbuka'); return false; }
+    var ok = true;
+    for (var ci = 0; ci < fileDatas.length; ci++) {
+      var fd = fileDatas[ci];
+      var hit = await pickerSearch(fd.name);
+      if (!hit) { log('cek komposer: bahan tidak ditemukan di pustaka: ' + fd.name); ok = false; break; }
+      var copySrcs = pickerOptions().map(function (e) { return optionSrc(e); }).filter(function (s) { return !!s; });
+      if (copySrcs.indexOf(chipSrcs[ci]) < 0) {
+        log('cek komposer: chip posisi ' + (ci + 1) + ' bukan bahan ' + fd.name);
+        ok = false; break;
+      }
+      assetSrcByName[chipSrcs[ci]] = fd.name;
+      await pickerClearSearch();
+    }
+    // Tutup picker lagi: Escape, lalu klik tombol bahan sebagai cadangan.
+    try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (e) {}
+    await sleep(600);
+    if (pickerOptions().length > 0) {
+      try { await trustedClick(openPickerEl); } catch (e) {}
+      await sleep(600);
+    }
+    if (pickerOptions().length > 0) log('cek komposer: picker masih terbuka sesudah cek (dilanjutkan)');
+    return ok;
+  }
   // v2.14: catat SUSUNAN AKHIR chip bahan di komposer (kiri -> kanan).
   // Penomoran referensi Flow mengikuti susunan komposer ini. Pada
   // pengukuran terkendali di Ijanzahan (2026-11-26) susunan chip
@@ -898,10 +947,27 @@
       // komposer; gagal = job berhenti (jangan bakar kredit untuk
       // generate teks pada mode yang butuh gambar).
       var files = J.files_data || [];
+      // v2.24: job tanpa bahan pun tidak boleh mewarisi chip asing.
+      if (files.length === 0 && J.mode !== 'frames_to_video') {
+        var strayChips = composerImgs();
+        if (strayChips.length > 0) throw new Error('komposer tidak kosong (' + strayChips.length + ' chip) untuk job tanpa bahan - job berhenti sebelum generate; bersihkan komposer atau buka proyek baru');
+      }
       if (files.length > 0) {
         banner('JOB ' + J.id.slice(0, 8) + ' unggah ' + files.length + ' file...');
         var imgsBeforeUp = composerImgs();
-        if (imgsBeforeUp.length > 0) log('PERINGATAN: komposer tidak kosong saat job mulai (' + imgsBeforeUp.length + ' chip lama) - chip lama ikut menjadi referensi awal');
+        var reuseComposer = false;
+        if (J.mode !== 'frames_to_video' && imgsBeforeUp.length > 0) {
+          // v2.24: komposer tidak kosong - lanjut hanya bila isinya
+          // persis bahan job ini dengan urutan yang sama.
+          var addBtn0 = await waitFor(function () { return byAria('Tambahkan bahan'); }, 10000, 'tombol tambah bahan');
+          reuseComposer = await composerMatchesJob(addBtn0, files, imgsBeforeUp);
+          if (!reuseComposer) {
+            throw new Error('komposer tidak kosong dan isinya tidak cocok dengan bahan job - job berhenti sebelum generate; bersihkan komposer atau buka proyek baru');
+          }
+          log('bahan sudah lengkap di komposer dengan urutan cocok - tempel dilewati');
+        } else if (imgsBeforeUp.length > 0) {
+          log('PERINGATAN: komposer tidak kosong saat job mulai (' + imgsBeforeUp.length + ' chip lama) - chip lama ikut menjadi referensi awal');
+        }
         if (J.mode === 'frames_to_video') {
           var awal = await waitFor(function () {
             return [...document.querySelectorAll('button')].find(function (e) { return ctext(e).trim() === 'Awal'; });
@@ -911,18 +977,22 @@
             var akhir = [...document.querySelectorAll('button')].find(function (e) { return ctext(e).trim() === 'Akhir'; });
             if (akhir) await uploadViaPicker(akhir, [files[1]]);
           }
-        } else {
+        } else if (!reuseComposer) {
           var addBtn = await waitFor(function () { return byAria('Tambahkan bahan'); }, 10000, 'tombol tambah bahan');
           await uploadViaPicker(addBtn, files);
         }
-        var verified = await waitFor(function () {
-          var now = composerImgs();
-          return now.some(function (s) { return imgsBeforeUp.indexOf(s) < 0; }) ? now : null;
-        }, 15000, 'bahan terverifikasi tertempel di komposer').catch(function (e) { return null; });
-        if (!verified) {
-          throw new Error('upload tidak terverifikasi tertempel di komposer - job dihentikan sebelum generate');
+        if (reuseComposer) {
+          log('komposer pakai-ulang terverifikasi: ' + imgsBeforeUp.length + ' bahan sesuai urutan job');
+        } else {
+          var verified = await waitFor(function () {
+            var now = composerImgs();
+            return now.some(function (s) { return imgsBeforeUp.indexOf(s) < 0; }) ? now : null;
+          }, 15000, 'bahan terverifikasi tertempel di komposer').catch(function (e) { return null; });
+          if (!verified) {
+            throw new Error('upload tidak terverifikasi tertempel di komposer - job dihentikan sebelum generate');
+          }
+          log('upload terverifikasi: gambar tertempel di komposer');
         }
-        log('upload terverifikasi: gambar tertempel di komposer');
         logComposerOrder();
       }
       if (STOP_AFTER_UPLOAD) {
