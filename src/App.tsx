@@ -2401,18 +2401,20 @@ function FlowShell({
   const containerRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     let cancelled = false
+    // Wadah scroll layar ini adalah .content (html/body/.app terkunci
+    // overflow hidden di scroll-layout.css, jadi window.scrollY selalu
+    // 0). Elemen .content yang sama dipakai bergantian antar layar,
+    // sehingga sisa scrollTop dari layar sebelumnya bisa terbawa masuk
+    // dan menggeser rect yang diukur di bawah ini. Nolkan dulu.
+    const scroller = containerRef.current?.closest(".content")
+    if (scroller && scroller.scrollTop !== 0) scroller.scrollTop = 0
     const rect = containerRef.current?.getBoundingClientRect()
     if (!rect) return
-    // getBoundingClientRect relatif terhadap viewport, sedangkan
-    // WebView bawaan diposisikan relatif terhadap area klien jendela
-    // (= dokumen). Selisihnya tepat sebesar scroll halaman aplikasi;
-    // tanpa koreksi ini WebView bergeser ke atas sebesar scroll dan
-    // menimpa flow-bar.
     invoke("open_google_flow", {
       accountId: account.id,
       url: account.url || "https://flow.google",
-      x: rect.left + window.scrollX,
-      y: rect.top + window.scrollY,
+      x: rect.left,
+      y: rect.top,
       width: rect.width,
       height: rect.height,
     })
@@ -2435,7 +2437,7 @@ function FlowShell({
     if (!container) return
     const syncBounds = () => {
       const rect = container.getBoundingClientRect()
-      void invoke("resize_google_flow", { accountId: account.id, x: rect.left + window.scrollX, y: rect.top + window.scrollY, width: rect.width, height: rect.height })
+      void invoke("resize_google_flow", { accountId: account.id, x: rect.left, y: rect.top, width: rect.width, height: rect.height })
     }
     const onReady = () => syncBounds()
     container.addEventListener("akariumulti-webview-ready", onReady)
@@ -2467,9 +2469,11 @@ function FlowShell({
     let unlisten: (() => void) | undefined
     void listen<string>("akariu-open-account", (event) => {
       if (event.payload !== account.id) return
+      const scroller = containerRef.current?.closest(".content")
+      if (scroller && scroller.scrollTop !== 0) scroller.scrollTop = 0
       const rect = containerRef.current?.getBoundingClientRect()
       if (!rect) return
-      void invoke("resize_google_flow", { accountId: account.id, x: rect.left + window.scrollX, y: rect.top + window.scrollY, width: rect.width, height: rect.height })
+      void invoke("resize_google_flow", { accountId: account.id, x: rect.left, y: rect.top, width: rect.width, height: rect.height })
     })
       .then((fn) => {
         if (cancelled) fn()
@@ -2493,13 +2497,17 @@ function FlowShell({
     let lastKey = ""
     let ticks = 0
     const timer = window.setInterval(() => {
+      // Paksa wadah scroll (.content) kembali ke atas: sisa scroll
+      // dari layar lain tidak boleh menggeser posisi WebView.
+      const scroller = containerRef.current?.closest(".content")
+      if (scroller && scroller.scrollTop !== 0) scroller.scrollTop = 0
       const rect = containerRef.current?.getBoundingClientRect()
       if (!rect) return
       ticks += 1
       const key = `${rect.left}|${rect.top}|${rect.width}|${rect.height}`
       if (key === lastKey && ticks % 8 !== 0) return
       lastKey = key
-      void invoke("resize_google_flow", { accountId: account.id, x: rect.left + window.scrollX, y: rect.top + window.scrollY, width: rect.width, height: rect.height })
+      void invoke("resize_google_flow", { accountId: account.id, x: rect.left, y: rect.top, width: rect.width, height: rect.height })
     }, 750)
     return () => window.clearInterval(timer)
   }, [account.id])
