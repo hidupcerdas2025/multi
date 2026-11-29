@@ -20,6 +20,16 @@
 // dipakai. Worker jobs.rs menyuntikkan window.__akariuJob lalu isi
 // file ini.
 // Parameter job: { id, mode, model, aspect_ratio, prompt, files_data: [{name, base64}] }
+// v2.25 (2026-11-29): IDENTITAS CHIP DIBACA DARI GALERI PROYEK.
+// Cara v2.24 (cocokkan src chip dengan hasil Telusuri aset) gugur
+// di uji A': aset yang sedang terpasang di komposer TIDAK muncul
+// di pencarian picker editor itu. Probe-chip membuktikan chip
+// tidak membawa nama berkas (alt generik "Gambar bahan"); tetapi
+// probe-galeri membuktikan kartu galeri proyek yang berjudul nama
+// berkas memakai blob-id src yang SAMA PERSIS dengan chip-nya
+// (4/4 cocok berurutan). composerMatchesJob kini memetakan
+// blob-id -> judul kartu galeri, lalu membandingkan nama per
+// posisi chip - tanpa membuka picker sama sekali.
 // v2.24 (2026-11-29): CEK KOMPOSER SEBELUM MENEMPEL. Batch produksi
 // pagi 2026-11-29 membuktikan peringatan komposer kotor tidak cukup:
 // skrip menumpuk bahan di atas chip sisa uji - 1 job gagal di tengah
@@ -697,44 +707,56 @@
       await sleep(500);
     }
   }
-  // v2.24: benar bila chip komposer (daftar src berurutan) persis
-  // bahan job ini. Per berkas: saring picker lewat Telusuri aset,
-  // kumpulkan src SEMUA salinan berkas itu di pustaka; chip pada
-  // posisi yang sama harus salah satu salinan tersebut. Sekalian
-  // catat pemetaan src->nama agar log susunan komposer terbaca.
-  async function composerMatchesJob(openPickerEl, fileDatas, chipSrcs) {
-    if (!openPickerEl) return false;
+  // v2.25: identitas aset dari src Flow = blob-id di /asb/<id>.
+  function blobIdOf(src) {
+    if (!src) return '';
+    var m = /\/asb\/([^=]+)/.exec(src);
+    return m ? m[1] : src;
+  }
+  // Peta blob-id -> nama berkas dari kartu galeri proyek: kartu
+  // hasil upload berjudul nama berkas persis, dan img kartu memakai
+  // blob-id yang sama dengan chip komposer untuk aset yang sama.
+  function galleryNameByBlob() {
+    var map = {};
+    var all = document.querySelectorAll('body *');
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i];
+      if (e.children.length > 0) continue;
+      var t = ctext(e);
+      if (!t || t.length > 120) continue;
+      if (!/\.(png|jpe?g|webp|mp4|mov)$/i.test(t)) continue;
+      var n = e;
+      var found = null;
+      for (var lv = 0; lv < 6 && n && !found; lv++) {
+        n = n.parentElement;
+        if (n) found = n.querySelector('img');
+      }
+      if (found) {
+        var b = blobIdOf(found.src);
+        if (b && !map[b]) map[b] = t;
+      }
+    }
+    return map;
+  }
+  // Benar bila chip komposer (daftar src berurutan) persis bahan
+  // job ini: nama galeri untuk blob chip posisi i harus sama dengan
+  // nama berkas job posisi i. Sekalian catat pemetaan src->nama
+  // agar log susunan komposer terbaca.
+  async function composerMatchesJob(fileDatas, chipSrcs) {
     if (chipSrcs.length !== fileDatas.length) {
       log('cek komposer: jumlah chip ' + chipSrcs.length + ' != jumlah bahan job ' + fileDatas.length);
       return false;
     }
-    openPickerEl.scrollIntoView({ block: 'center' });
-    await sleep(300);
-    await trustedClick(openPickerEl);
-    var opened = await waitFor(function () { return pickerOptions().length > 0 ? true : null; }, 8000, 'picker terbuka untuk cek komposer').catch(function (e) { return null; });
-    if (!opened) { log('cek komposer: picker tidak terbuka'); return false; }
-    var ok = true;
+    var names = galleryNameByBlob();
     for (var ci = 0; ci < fileDatas.length; ci++) {
-      var fd = fileDatas[ci];
-      var hit = await pickerSearch(fd.name);
-      if (!hit) { log('cek komposer: bahan tidak ditemukan di pustaka: ' + fd.name); ok = false; break; }
-      var copySrcs = pickerOptions().map(function (e) { return optionSrc(e); }).filter(function (s) { return !!s; });
-      if (copySrcs.indexOf(chipSrcs[ci]) < 0) {
-        log('cek komposer: chip posisi ' + (ci + 1) + ' bukan bahan ' + fd.name);
-        ok = false; break;
+      var nm = names[blobIdOf(chipSrcs[ci])];
+      if (nm !== fileDatas[ci].name) {
+        log('cek komposer: chip posisi ' + (ci + 1) + ' adalah "' + (nm || '?') + '", bukan "' + fileDatas[ci].name + '"');
+        return false;
       }
-      assetSrcByName[chipSrcs[ci]] = fd.name;
-      await pickerClearSearch();
+      assetSrcByName[chipSrcs[ci]] = fileDatas[ci].name;
     }
-    // Tutup picker lagi: Escape, lalu klik tombol bahan sebagai cadangan.
-    try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (e) {}
-    await sleep(600);
-    if (pickerOptions().length > 0) {
-      try { await trustedClick(openPickerEl); } catch (e) {}
-      await sleep(600);
-    }
-    if (pickerOptions().length > 0) log('cek komposer: picker masih terbuka sesudah cek (dilanjutkan)');
-    return ok;
+    return true;
   }
   // v2.14: catat SUSUNAN AKHIR chip bahan di komposer (kiri -> kanan).
   // Penomoran referensi Flow mengikuti susunan komposer ini. Pada
@@ -957,10 +979,10 @@
         var imgsBeforeUp = composerImgs();
         var reuseComposer = false;
         if (J.mode !== 'frames_to_video' && imgsBeforeUp.length > 0) {
-          // v2.24: komposer tidak kosong - lanjut hanya bila isinya
-          // persis bahan job ini dengan urutan yang sama.
-          var addBtn0 = await waitFor(function () { return byAria('Tambahkan bahan'); }, 10000, 'tombol tambah bahan');
-          reuseComposer = await composerMatchesJob(addBtn0, files, imgsBeforeUp);
+          // v2.24/v2.25: komposer tidak kosong - lanjut hanya bila
+          // isinya persis bahan job ini dengan urutan yang sama
+          // (identitas chip dibaca dari galeri proyek).
+          reuseComposer = await composerMatchesJob(files, imgsBeforeUp);
           if (!reuseComposer) {
             throw new Error('komposer tidak kosong dan isinya tidak cocok dengan bahan job - job berhenti sebelum generate; bersihkan komposer atau buka proyek baru');
           }
