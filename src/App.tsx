@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { getVersion } from "@tauri-apps/api/app"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
 import { open as openFolderDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog"
 import { PhysicalSize } from "@tauri-apps/api/dpi"
 import { relaunch } from "@tauri-apps/plugin-process"
@@ -367,6 +368,31 @@ const createAccount = () => {
       setNavigatorOpen(false)
     }
   }, [active, accounts, view, fullView, navigatorOpen])
+  // Buka akun dari jalur API/worker (POST /accounts/{id}/open atau job
+  // yang berjalan) tiba sebagai event dari Rust: perlakukan sama
+  // seperti klik manual — jadikan akun itu aktif di layar Flow, supaya
+  // WebView tampil pada bounds layout (di bawah toolbar), bukan
+  // bounds rumus yang melayang di atas layar lain.
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    void listen<string>("akariu-open-account", (event) => {
+      const account = accounts.find((a) => a.id === event.payload)
+      if (account) {
+        setActive(account)
+        setView("flow")
+      }
+    })
+      .then((fn) => {
+        if (cancelled) fn()
+        else unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [accounts])
   const favoriteCount = accounts.filter((a) => a.favorite).length
 const visible = useMemo(() => {
     return accounts.filter((a) => {
