@@ -182,10 +182,24 @@ Write-Host "Folder ditemukan: $(($folders.Name) -join ', ')"
 
 function Kirim-SatuJob {
   param($Folder, $AccountName)
+  # Berkas prompt: utamakan prompt.txt persis. Bila tidak ada, terima
+  # berkas prompt*.txt atau *_prompt.txt (nama mengikuti tool pembuat
+  # materi user, mis. prompt_<proyek>_S01.txt), atau satu-satunya berkas
+  # .txt di folder. Kandidat lebih dari satu tanpa prompt.txt = ambigu.
   $promptPath = Join-Path $Folder.FullName "prompt.txt"
-  if (-not (Test-Path $promptPath)) { Write-Host "LEWATI $($Folder.Name): tidak ada prompt.txt" -ForegroundColor Yellow; return $null }
+  if (-not (Test-Path $promptPath)) {
+    $txts = @(Get-ChildItem -Path $Folder.FullName -File | Where-Object { $_.Extension -eq ".txt" })
+    $kandidat = @($txts | Where-Object { $_.Name -like "prompt*" -or $_.Name -like "*_prompt.txt" })
+    if ($kandidat.Count -eq 0 -and $txts.Count -eq 1) { $kandidat = $txts }
+    if ($kandidat.Count -eq 1) {
+      $promptPath = $kandidat[0].FullName
+      Write-Host "Prompt $($Folder.Name): memakai $($kandidat[0].Name)"
+    } else {
+      Write-Host "LEWATI $($Folder.Name): tidak ada prompt.txt dan kandidat berkas prompt tidak tunggal ($($txts.Name -join ', '))" -ForegroundColor Yellow; return $null
+    }
+  }
   $prompt = (Get-Content $promptPath -Raw).Trim()
-  if (-not $prompt) { Write-Host "LEWATI $($Folder.Name): prompt.txt kosong" -ForegroundColor Yellow; return $null }
+  if (-not $prompt) { Write-Host "LEWATI $($Folder.Name): berkas prompt kosong" -ForegroundColor Yellow; return $null }
 
   # URUTAN = urutan nama file. Pakai awalan 2 digit (01-, 02-, ...) supaya
   # sort leksikal = sort numerik (maks 99 gambar per video).
