@@ -816,16 +816,25 @@ mod imp {
         unsafe {
             match msg {
                 WM_SIZE => {
-                    STATE.with(|state| {
-                        let state = state.borrow();
-                        if let Some(acc) = state
-                            .by_hwnd
-                            .get(&(hwnd.0 as usize))
-                            .and_then(|id| state.accounts.get(id))
-                        {
-                            let mut rect = RECT::default();
-                            let _ = GetClientRect(hwnd, &mut rect);
-                            let _ = acc.controller.SetBounds(rect);
+                    // WAJIB try_borrow: window_proc bisa terpanggil
+                    // SIN_KRON di tengah exec_cmd (CreateWindowExW dan
+                    // pompa pesan wait_for_async_operation mengirim
+                    // WM_SIZE saat itu juga) selagi borrow_mut state
+                    // masih dipegang. borrow() biasa di sini = panic
+                    // di seberang batas FFI = proses mati seketika.
+                    // Melompati satu WM_SIZE aman: exec_open memasang
+                    // bounds controller secara eksplisit sesudahnya.
+                    let _ = STATE.try_with(|state| {
+                        if let Ok(state) = state.try_borrow() {
+                            if let Some(acc) = state
+                                .by_hwnd
+                                .get(&(hwnd.0 as usize))
+                                .and_then(|id| state.accounts.get(id))
+                            {
+                                let mut rect = RECT::default();
+                                let _ = GetClientRect(hwnd, &mut rect);
+                                let _ = acc.controller.SetBounds(rect);
+                            }
                         }
                     });
                     LRESULT(0)
