@@ -1,67 +1,142 @@
-// ============================================================
-// JENDELA WEBVIEW2 BERSIH (Tahap 1) — untuk akun keluarga Docs
-// (Google Vids / Docs / Slides).
-//
-// WebView bawaan Tauri (wry) menyuntikkan
-//   Object.defineProperty(window, 'ipc', { value: Object.freeze(...) })
-// ke setiap halaman. Properti itu non-configurable, sedangkan bundel
-// homescreen Google mendeklarasikan 'ipc' di top-level, sehingga
-// seluruh JS inti Google mati dengan SyntaxError
-// "Identifier 'ipc' has already been declared" dan halaman hanya
-// menampilkan "Memuat masalah / JS binary load failure"
-// (terbukti live 2026-12-03 lewat DevTools build diagnostik).
-//
-// Modul ini membuat WebView2 LANGSUNG lewat COM (webview2-com),
-// tanpa wry, di jendela Win32 milik sendiri pada satu thread STA
-// khusus — tidak ada suntikan 'ipc' sama sekali.
-//
-// Tahap 1 = jendela terpisah (spike pembuktian). Penempelan sebagai
-// child HWND ke area .webview-host dan paritas API penuh adalah
-// Tahap 2/3 (lihat rancangan-jendela-webview2-bersih.md).
-// ============================================================
+//! Jendela WebView2 "bersih" (Tahap 2 integrasi) — WebView2 yang
+//! dibuat langsung lewat webview2-com, TANPA wry/Tauri, dan sejak
+//! Tahap 2 menjadi jendela ANAK (WS_CHILD) di dalam jendela utama
+//! aplikasi pada bounds yang sama dengan area WebView wry.
+//!
+//! Kenapa perlu: wry menyuntikkan
+//!   Object.defineProperty(window, 'ipc', { value: Object.freeze({
+//!     postMessage: ... }) })
+//! (non-configurable) ke SETIAP WebView. Bundel homescreen Google
+//! Docs/Vids/Slides mendeklarasikan variabel top-level bernama
+//! 'ipc', sehingga seluruh bundel mati dengan SyntaxError
+//! "Identifier 'ipc' has already been declared" dan halaman
+//! menampilkan "Memuat masalah / JS binary load failure". WebView2
+//! mentah tidak menyuntikkan apa pun, jadi keluarga Docs bisa
+//! dimuat di sini.
+//!
+//! Arsitektur:
+//! - Satu thread STA khusus ("akariu-clean-webview") memiliki semua
+//!   jendela anak + controller WebView2 dan memompa antrean perintah
+//!   (mpsc) di sela message loop-nya. Semua obyek COM tinggal dan
+//!   hanya disentuh di thread itu.
+//! - HWND induk dicari sendiri oleh thread ini (jendela top-level
+//!   proses ini yang judulnya diawali "AkariuMulti") supaya modul
+//!   tidak terikat pada tipe HWND milik Tauri.
+//! - Folder profil per akun SAMA dengan yang dipakai WebviewManager
+//!   (AppLocalData/webview-profiles/<account_id>) supaya login dan
+//!   cache terbawa antar-mesin; satu profil tidak pernah dibuka dua
+//!   mesin sekaligus (routing di lib.rs berdasarkan field engine
+//!   akun, dengan URL keluarga Docs sebagai cadangan).
+//! - Unduhan diarahkan ke folder hasil aplikasi (automation_store).
+//! - Maks 10 jendela bersih hidup sekaligus (LRU, meniru
+//!   WebviewManager); yang paling lama tidak dipakai dihancurkan.
+//! - DevTools WebView2 diaktifkan selama fase diagnostik; matikan
+//!   bersamaan dengan melepas feature "devtools" di Cargo.toml
+//!   sebelum build untuk pembeli.
 
 use std::path::PathBuf;
+use tauri::{path::BaseDirectory, AppHandle, Manager, Runtime};
 
-/// URL keluarga Docs yang wajib memakai jendela bersih.
+/// Host yang tidak bisa dimuat WebView wry (keluarga Google Docs).
 pub fn is_clean_url(url: &str) -> bool {
-    let Ok(parsed) = url.parse::<tauri::Url>() else {
-        return false;
-    };
-    matches!(
-        parsed.host_str(),
-        Some("docs.google.com") | Some("vids.google.com")
-    )
+    let lower = url.to_ascii_lowercase();
+    lower.contains("docs.google.com") || lower.contains("vids.google.com")
 }
 
-/// Apakah akun ini sedang dikelola jalur bersih? Dipakai lib.rs
-/// untuk merutekan perintah close/reload/remove.
-#[cfg(windows)]
-pub fn owns_account(account_id: Option<&str>) -> bool {
-    imp::owns_account(account_id)
-}
-
-#[cfg(not(windows))]
-pub fn owns_account(_account_id: Option<&str>) -> bool {
+/// Apakah akun ini harus dibuka di jendela bersih? Field `engine`
+/// pada akun yang menang; URL keluarga Docs adalah cadangan untuk
+/// akun yang dibuat sebelum field engine ada.
+pub fn is_clean_account<R: Runtime>(app: &AppHandle<R>, account_id: &str, url: &str) -> bool {
+    if is_clean_url(url) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(accounts) = crate::account_store::load_accounts_vec(app) {
+            if accounts
+                .iter()
+                .any(|a| a.id == account_id && a.engine.as_deref() == Some("clean"))
+            {
+                return true;
+            }
+        }
+    }
+    let _ = app;
+    let _ = account_id;
     false
 }
 
 #[cfg(windows)]
-pub fn open<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+pub fn open<R: Runtime>(
+    app: &AppHandle<R>,
     account_id: String,
     url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
 ) -> Result<(), String> {
-    imp::open(app, account_id, url)
+    imp::open(app, account_id, url, x, y, width, height, scale)
 }
 
 #[cfg(not(windows))]
-pub fn open<R: tauri::Runtime>(
-    _app: &tauri::AppHandle<R>,
+pub fn open<R: Runtime>(
+    _app: &AppHandle<R>,
     _account_id: String,
     _url: String,
+    _x: f64,
+    _y: f64,
+    _width: f64,
+    _height: f64,
+    _scale: f64,
 ) -> Result<(), String> {
-    Err("jendela WebView2 bersih hanya tersedia di Windows".to_string())
+    Err("Jendela bersih hanya tersedia di Windows".to_string())
 }
+
+#[cfg(windows)]
+pub fn set_bounds(
+    account_id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+) -> Result<(), String> {
+    imp::set_bounds(account_id, x, y, width, height, scale)
+}
+
+#[cfg(not(windows))]
+pub fn set_bounds(
+    _account_id: String,
+    _x: f64,
+    _y: f64,
+    _width: f64,
+    _height: f64,
+    _scale: f64,
+) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn navigate(account_id: String, url: String) -> Result<(), String> {
+    imp::navigate(account_id, url)
+}
+
+#[cfg(not(windows))]
+pub fn navigate(_account_id: String, _url: String) -> Result<(), String> {
+    Ok(())
+}
+
+/// Sembunyikan jendela bersih yang sedang tampil (dipakai saat user
+/// beralih ke akun WebView wry).
+#[cfg(windows)]
+pub fn hide_active() {
+    imp::hide_active()
+}
+
+#[cfg(not(windows))]
+pub fn hide_active() {}
 
 #[cfg(windows)]
 pub fn close(account_id: Option<String>) -> Result<(), String> {
@@ -93,17 +168,26 @@ pub fn destroy(_account_id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Apakah akun ini sedang dimiliki jalur bersih? Dipakai lib.rs
+/// untuk mengarahkan close/reload/resize/navigate/remove tanpa
+/// perlu tahu URL-nya.
+#[cfg(windows)]
+pub fn owns_account(account_id: Option<&str>) -> bool {
+    imp::owns_account(account_id)
+}
+
+#[cfg(not(windows))]
+pub fn owns_account(_account_id: Option<&str>) -> bool {
+    false
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
-    use std::sync::mpsc;
-    use std::sync::{Mutex, OnceLock};
-
-    use tauri::path::BaseDirectory;
-    use tauri::{AppHandle, Manager, Runtime};
-
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{mpsc, Mutex, OnceLock};
+    use std::time::Duration;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     // SENGAJA tidak glob-import webview2_com::* — crate itu
     // mengekspor alias `Result<T>` sendiri yang akan menimpa
@@ -115,25 +199,17 @@ mod imp {
         DownloadStartingEventHandler, NavigationStartingEventHandler,
         NewWindowRequestedEventHandler,
     };
-    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::core::{w, Interface, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        PeekMessageW, RegisterClassW, SetWindowTextW, ShowWindow, TranslateMessage, CW_USEDEFAULT,
-        MSG, PM_REMOVE, SW_HIDE, SW_SHOW, WM_CLOSE, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
-    };
-    use windows_core::{w, Interface, PCWSTR, PWSTR};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::*;
 
+    const MAX_CLEAN_WINDOWS: usize = 10;
     const CLASS_NAME: PCWSTR = w!("AkariuMultiCleanWebView");
-
-    // --------------------------------------------------------
-    // Keadaan sisi pemanggil (semua thread): akun yang sudah
-    // pernah dibuka lewat jalur bersih + akun aktif terakhir.
-    // --------------------------------------------------------
-    static OPEN_ACCOUNTS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    static LAST_ACTIVE: Mutex<Option<String>> = Mutex::new(None);
-    static SENDER: OnceLock<Mutex<mpsc::Sender<Cmd>>> = OnceLock::new();
+    static CLASS_READY: AtomicU64 = AtomicU64::new(0);
+    static MAIN_HWND_CACHE: AtomicUsize = AtomicUsize::new(0);
 
     enum Cmd {
         Open {
@@ -141,10 +217,26 @@ mod imp {
             url: String,
             profile: PathBuf,
             downloads: PathBuf,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+        },
+        SetBounds {
+            account_id: String,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+        },
+        Navigate {
+            account_id: String,
+            url: String,
         },
         Hide {
             account_id: String,
         },
+        HideActive,
         Reload {
             account_id: String,
         },
@@ -153,22 +245,12 @@ mod imp {
         },
     }
 
-    pub fn owns_account(account_id: Option<&str>) -> bool {
-        match account_id {
-            Some(id) => OPEN_ACCOUNTS
-                .lock()
-                .map(|set| set.as_ref().is_some_and(|s| s.contains(id)))
-                .unwrap_or(false),
-            None => LAST_ACTIVE
-                .lock()
-                .map(|active| active.is_some())
-                .unwrap_or(false),
-        }
+    fn phys(v: f64, scale: f64) -> i32 {
+        (v * scale).round() as i32
     }
 
     fn validate_account_id(account_id: &str) -> Result<(), String> {
         if account_id.is_empty()
-            || account_id.len() > 128
             || !account_id
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -179,38 +261,78 @@ mod imp {
     }
 
     fn profile_path<R: Runtime>(app: &AppHandle<R>, account_id: &str) -> Result<PathBuf, String> {
-        let root = app
+        validate_account_id(account_id)?;
+        let base = app
             .path()
             .resolve("webview-profiles", BaseDirectory::AppLocalData)
             .map_err(|e| e.to_string())?;
-        let profile = root.join(account_id);
-        if profile.parent() != Some(root.as_path()) {
+        let dir = base.join(account_id);
+        if dir.parent() != Some(base.as_path()) {
             return Err("invalid account profile path".to_string());
         }
-        Ok(profile)
+        Ok(dir)
     }
 
-    pub fn open<R: Runtime>(app: &AppHandle<R>, account_id: String, url: String) -> Result<(), String> {
-        validate_account_id(&account_id)?;
+    pub fn open<R: Runtime>(
+        app: &AppHandle<R>,
+        account_id: String,
+        url: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        scale: f64,
+    ) -> Result<(), String> {
         let profile = profile_path(app, &account_id)?;
         let downloads = crate::automation_store::downloads_dir(app);
-        let _ = std::fs::create_dir_all(&profile);
-        let _ = std::fs::create_dir_all(&downloads);
         {
-            let mut set = OPEN_ACCOUNTS
+            let mut opened = OPEN_ACCOUNTS
                 .lock()
                 .map_err(|_| "clean state unavailable")?;
-            set.get_or_insert_with(HashSet::new).insert(account_id.clone());
+            let set = opened.get_or_insert_with(HashSet::new);
+            set.insert(account_id.clone());
         }
-        *LAST_ACTIVE
-            .lock()
-            .map_err(|_| "clean state unavailable")? = Some(account_id.clone());
+        {
+            let mut active = LAST_ACTIVE
+                .lock()
+                .map_err(|_| "clean state unavailable")?;
+            *active = Some(account_id.clone());
+        }
         send_cmd(Cmd::Open {
             account_id,
             url,
             profile,
             downloads,
+            x: phys(x, scale),
+            y: phys(y, scale),
+            w: phys(width, scale).max(50),
+            h: phys(height, scale).max(50),
         })
+    }
+
+    pub fn set_bounds(
+        account_id: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        scale: f64,
+    ) -> Result<(), String> {
+        send_cmd(Cmd::SetBounds {
+            account_id,
+            x: phys(x, scale),
+            y: phys(y, scale),
+            w: phys(width, scale).max(50),
+            h: phys(height, scale).max(50),
+        })
+    }
+
+    pub fn navigate(account_id: String, url: String) -> Result<(), String> {
+        send_cmd(Cmd::Navigate { account_id, url })
+    }
+
+    pub fn hide_active() {
+        let _ = send_cmd(Cmd::HideActive);
     }
 
     pub fn close(account_id: Option<String>) -> Result<(), String> {
@@ -233,10 +355,10 @@ mod imp {
 
     pub fn destroy(account_id: String) -> Result<(), String> {
         {
-            let mut set = OPEN_ACCOUNTS
+            let mut opened = OPEN_ACCOUNTS
                 .lock()
                 .map_err(|_| "clean state unavailable")?;
-            if let Some(set) = set.as_mut() {
+            if let Some(set) = opened.as_mut() {
                 set.remove(&account_id);
             }
         }
@@ -250,6 +372,25 @@ mod imp {
         }
         send_cmd(Cmd::Destroy { account_id })
     }
+
+    pub fn owns_account(account_id: Option<&str>) -> bool {
+        let opened = match OPEN_ACCOUNTS.lock() {
+            Ok(guard) => guard,
+            Err(_) => return false,
+        };
+        let set = match opened.as_ref() {
+            Some(set) => set,
+            None => return false,
+        };
+        match account_id {
+            Some(id) => set.contains(id),
+            None => !set.is_empty(),
+        }
+    }
+
+    static OPEN_ACCOUNTS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    static LAST_ACTIVE: Mutex<Option<String>> = Mutex::new(None);
+    static SENDER: OnceLock<Mutex<mpsc::Sender<Cmd>>> = OnceLock::new();
 
     fn send_cmd(cmd: Cmd) -> Result<(), String> {
         let sender = shared_sender()?;
@@ -265,253 +406,258 @@ mod imp {
             return Ok(sender);
         }
         let (tx, rx) = mpsc::channel::<Cmd>();
+        let tx = Mutex::new(tx);
         std::thread::Builder::new()
             .name("akariu-clean-webview".to_string())
             .spawn(move || clean_thread_main(rx))
             .map_err(|e| e.to_string())?;
-        let _ = SENDER.set(Mutex::new(tx));
+        let _ = SENDER.set(tx);
         SENDER
             .get()
             .ok_or_else(|| "clean sender unavailable".to_string())
     }
 
-    // --------------------------------------------------------
-    // Thread STA khusus: semua obyek COM dan jendela hidup di
-    // sini. Keadaan hanya disentuh dari thread ini (pump loop,
-    // WndProc, dan callback WebView2 semuanya di thread ini).
-    // --------------------------------------------------------
     struct AccountWindow {
         hwnd: HWND,
-        controller: Option<ICoreWebView2Controller>,
-        webview: Option<ICoreWebView2>,
+        controller: ICoreWebView2Controller,
+        url: String,
+        child: bool,
+        bounds: (i32, i32, i32, i32),
     }
 
-    #[derive(Default)]
     struct CleanState {
         accounts: HashMap<String, AccountWindow>,
-        by_hwnd: HashMap<isize, String>,
+        by_hwnd: HashMap<usize, String>,
+        usage: HashMap<String, u64>,
+        counter: u64,
+        visible: Option<String>,
     }
 
     thread_local! {
-        static STATE: RefCell<CleanState> = RefCell::new(CleanState::default());
+        /// State tinggal di thread STA ini juga — window_proc (callback
+        /// C di thread yang sama) ikut membacanya untuk WM_SIZE.
+        static STATE: std::cell::RefCell<CleanState> = std::cell::RefCell::new(CleanState {
+            accounts: HashMap::new(),
+            by_hwnd: HashMap::new(),
+            usage: HashMap::new(),
+            counter: 0,
+            visible: None,
+        });
     }
 
     fn clean_thread_main(rx: mpsc::Receiver<Cmd>) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            register_class();
         }
+        register_window_class();
         let mut msg = MSG::default();
         loop {
             loop {
                 match rx.try_recv() {
-                    Ok(cmd) => exec_cmd(cmd),
+                    Ok(cmd) => STATE.with(|state| {
+                        exec_cmd(&mut state.borrow_mut(), cmd)
+                    }),
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => return,
                 }
             }
             unsafe {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        return;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    fn register_class() {
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(account_wnd_proc),
-            hInstance: hinstance(),
-            lpszClassName: CLASS_NAME,
-            ..Default::default()
-        };
-        unsafe {
-            let _ = RegisterClassW(&wc);
-        }
+    fn touch(state: &mut CleanState, account_id: &str) {
+        state.counter += 1;
+        let counter = state.counter;
+        state.usage.insert(account_id.to_string(), counter);
     }
 
-    fn hinstance() -> HINSTANCE {
-        unsafe { GetModuleHandleW(None) }
-            .map(|module| HINSTANCE(module.0))
-            .unwrap_or_default()
-    }
-
-    extern "system" fn account_wnd_proc(
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        match msg {
-            WM_SIZE => {
-                STATE.with(|state| {
-                    let state = state.borrow();
-                    if let Some(acc) = state
-                        .by_hwnd
-                        .get(&(hwnd.0 as isize))
-                        .and_then(|id| state.accounts.get(id))
-                    {
-                        if let Some(controller) = &acc.controller {
-                            let mut rect = RECT::default();
-                            unsafe {
-                                let _ = GetClientRect(hwnd, &mut rect);
-                                let _ = controller.SetBounds(rect);
-                            }
-                        }
-                    }
-                });
-                LRESULT(0)
+    fn hide_account(state: &mut CleanState, account_id: &str) {
+        if let Some(acc) = state.accounts.get(account_id) {
+            unsafe {
+                ShowWindow(acc.hwnd, SW_HIDE);
             }
-            // Tombol X hanya menyembunyikan (meniru semantik close
-            // WebviewManager: WebView tetap hidup di cache).
-            WM_CLOSE => {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
-                LRESULT(0)
-            }
-            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+        if state.visible.as_deref() == Some(account_id) {
+            state.visible = None;
         }
     }
 
-    fn exec_cmd(cmd: Cmd) {
+    fn destroy_account(state: &mut CleanState, account_id: &str) {
+        if let Some(acc) = state.accounts.remove(account_id) {
+            state.by_hwnd.remove(&(acc.hwnd.0 as usize));
+            state.usage.remove(account_id);
+            if state.visible.as_deref() == Some(account_id) {
+                state.visible = None;
+            }
+            unsafe {
+                let _ = acc.controller.Close();
+                let _ = DestroyWindow(acc.hwnd);
+            }
+        }
+    }
+
+    fn exec_cmd(state: &mut CleanState, cmd: Cmd) {
         match cmd {
             Cmd::Open {
                 account_id,
                 url,
                 profile,
                 downloads,
-            } => exec_open(&account_id, &url, &profile, &downloads),
-            Cmd::Hide { account_id } => {
-                STATE.with(|state| {
-                    if let Some(acc) = state.borrow().accounts.get(&account_id) {
-                        unsafe {
-                            let _ = ShowWindow(acc.hwnd, SW_HIDE);
-                        }
-                    }
-                });
-            }
-            Cmd::Reload { account_id } => {
-                STATE.with(|state| {
-                    if let Some(webview) = state
-                        .borrow()
-                        .accounts
-                        .get(&account_id)
-                        .and_then(|acc| acc.webview.as_ref())
-                    {
-                        unsafe {
-                            let _ = webview.Reload();
-                        }
-                    }
-                });
-            }
-            Cmd::Destroy { account_id } => {
-                let removed = STATE.with(|state| {
-                    let mut state = state.borrow_mut();
-                    let removed = state.accounts.remove(&account_id);
-                    if let Some(acc) = &removed {
-                        state.by_hwnd.remove(&(acc.hwnd.0 as isize));
-                    }
-                    removed
-                });
-                if let Some(acc) = removed {
+                x,
+                y,
+                w,
+                h,
+            } => exec_open(state, account_id, url, profile, downloads, (x, y, w, h)),
+            Cmd::SetBounds {
+                account_id,
+                x,
+                y,
+                w,
+                h,
+            } => {
+                if let Some(acc) = state.accounts.get_mut(&account_id) {
+                    acc.bounds = (x, y, w, h);
                     unsafe {
-                        if let Some(controller) = &acc.controller {
-                            let _ = controller.Close();
-                        }
-                        let _ = DestroyWindow(acc.hwnd);
+                        let _ = SetWindowPos(
+                            acc.hwnd,
+                            None,
+                            x,
+                            y,
+                            w,
+                            h,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                        let mut rect = RECT::default();
+                        let _ = GetClientRect(acc.hwnd, &mut rect);
+                        let _ = acc.controller.SetBounds(rect);
                     }
                 }
             }
+            Cmd::Navigate { account_id, url } => {
+                if let Some(acc) = state.accounts.get_mut(&account_id) {
+                    acc.url = url.clone();
+                    unsafe {
+                        if let Ok(core) = acc.controller.CoreWebView2() {
+                            let wide: Vec<u16> =
+                                url.encode_utf16().chain(std::iter::once(0)).collect();
+                            let _ = core.Navigate(PCWSTR::from_raw(wide.as_ptr()));
+                        }
+                    }
+                }
+            }
+            Cmd::Hide { account_id } => hide_account(state, &account_id),
+            Cmd::HideActive => {
+                if let Some(id) = state.visible.clone() {
+                    hide_account(state, &id);
+                }
+            }
+            Cmd::Reload { account_id } => {
+                if let Some(acc) = state.accounts.get(&account_id) {
+                    unsafe {
+                        if let Ok(core) = acc.controller.CoreWebView2() {
+                            let _ = core.Reload();
+                        }
+                    }
+                }
+            }
+            Cmd::Destroy { account_id } => destroy_account(state, &account_id),
         }
     }
 
-    fn exec_open(account_id: &str, url: &str, profile: &PathBuf, downloads: &PathBuf) {
-        // Sudah lengkap -> tampilkan + fokuskan saja.
-        let existing = STATE.with(|state| {
-            let state = state.borrow();
-            state
-                .accounts
-                .get(account_id)
-                .map(|acc| (acc.hwnd, acc.controller.is_some()))
-        });
-        match existing {
-            Some((hwnd, true)) => {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                }
-                focus_account(account_id);
-                return;
+    fn exec_open(
+        state: &mut CleanState,
+        account_id: String,
+        url: String,
+        profile: PathBuf,
+        downloads: PathBuf,
+        bounds: (i32, i32, i32, i32),
+    ) {
+        touch(state, &account_id);
+        if let Some(acc) = state.accounts.get_mut(&account_id) {
+            acc.bounds = bounds;
+            let hwnd = acc.hwnd;
+            let url_changed = acc.url != url;
+            if url_changed {
+                acc.url = url.clone();
             }
-            Some(_) => return, // sedang dibuat; jendela akan muncul
-            None => {}
-        }
-
-        let title = format!("AkariuMulti — {account_id}");
-        let wide_title = wide(&title);
-        let hwnd = unsafe {
-            CreateWindowExW(
-                Default::default(),
-                CLASS_NAME,
-                PCWSTR::from_raw(wide_title.as_ptr()),
-                WS_OVERLAPPEDWINDOW,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                1280,
-                800,
-                None,
-                None,
-                Some(hinstance()),
-                None,
-            )
-        }
-        .unwrap_or_default();
-        if hwnd.0.is_null() {
-            eprintln!("[akariu-clean] gagal membuat jendela untuk {account_id}");
+            unsafe {
+                if acc.child {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        bounds.0,
+                        bounds.1,
+                        bounds.2,
+                        bounds.3,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    let mut rect = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rect);
+                    let _ = acc.controller.SetBounds(rect);
+                }
+                ShowWindow(hwnd, SW_SHOW);
+                let _ = acc.controller.MoveFocus(
+                    COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+                );
+                if url_changed {
+                    if let Ok(core) = acc.controller.CoreWebView2() {
+                        let wide: Vec<u16> =
+                            url.encode_utf16().chain(std::iter::once(0)).collect();
+                        let _ = core.Navigate(PCWSTR::from_raw(wide.as_ptr()));
+                    }
+                }
+            }
+            state.visible = Some(account_id);
             return;
         }
-        STATE.with(|state| {
-            let mut state = state.borrow_mut();
-            state.by_hwnd.insert(hwnd.0 as isize, account_id.to_string());
-            state.accounts.insert(
-                account_id.to_string(),
-                AccountWindow {
-                    hwnd,
-                    controller: None,
-                    webview: None,
-                },
-            );
-        });
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+
+        // LRU: batasi jumlah jendela bersih yang hidup.
+        if state.accounts.len() >= MAX_CLEAN_WINDOWS {
+            let victim = state
+                .usage
+                .iter()
+                .filter(|(id, _)| state.visible.as_deref() != Some(id.as_str()))
+                .min_by_key(|(_, used)| **used)
+                .map(|(id, _)| id.clone());
+            if let Some(victim) = victim {
+                destroy_account(state, &victim);
+            }
         }
 
-        // CATATAN: borrow STATE tidak dipegang selama dua panggilan
-        // di bawah ini — wait_for_async_operation memompa pesan, dan
-        // WndProc bisa menyentuh STATE dari pesan yang sama.
-        let env = match create_environment(profile) {
+        let parent = find_main_hwnd();
+        let hwnd = match create_window(parent, bounds) {
+            Ok(hwnd) => hwnd,
+            Err(error) => {
+                eprintln!("clean webview: create window failed: {error}");
+                return;
+            }
+        };
+        let env = match create_environment(&profile) {
             Ok(env) => env,
             Err(error) => {
-                eprintln!("[akariu-clean] environment gagal untuk {account_id}: {error}");
-                destroy_placeholder(account_id);
+                eprintln!("clean webview: create environment failed: {error}");
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
                 return;
             }
         };
         let controller = match create_controller(&env, hwnd) {
             Ok(controller) => controller,
             Err(error) => {
-                eprintln!("[akariu-clean] controller gagal untuk {account_id}: {error}");
-                destroy_placeholder(account_id);
-                return;
-            }
-        };
-        let webview = match unsafe { controller.CoreWebView2() } {
-            Ok(webview) => webview,
-            Err(error) => {
-                eprintln!("[akariu-clean] CoreWebView2 gagal untuk {account_id}: {error}");
-                destroy_placeholder(account_id);
+                eprintln!("clean webview: create controller failed: {error}");
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
                 return;
             }
         };
@@ -520,87 +666,345 @@ mod imp {
             let _ = GetClientRect(hwnd, &mut rect);
             let _ = controller.SetBounds(rect);
             let _ = controller.SetIsVisible(true);
-            if let Ok(settings) = webview.Settings() {
-                // Fase diagnostik: DevTools dibuka agar halaman
-                // keluarga Docs bisa diperiksa dari dalam aplikasi.
-                // Untuk build pembeli, matikan bersamaan dengan
-                // melepas fitur Cargo "devtools".
-                let _ = settings.SetAreDevToolsEnabled(true);
-            }
         }
-        register_handlers(&webview, hwnd, downloads);
-        STATE.with(|state| {
-            if let Some(acc) = state.borrow_mut().accounts.get_mut(account_id) {
-                acc.controller = Some(controller.clone());
-                acc.webview = Some(webview.clone());
+        let webview = match controller.CoreWebView2() {
+            Ok(webview) => webview,
+            Err(error) => {
+                eprintln!("clean webview: core failed: {error}");
+                unsafe {
+                    let _ = controller.Close();
+                    let _ = DestroyWindow(hwnd);
+                }
+                return;
             }
-        });
-        navigate(&webview, url);
+        };
+        register_handlers(&webview, hwnd, downloads);
         unsafe {
+            let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = webview.Navigate(PCWSTR::from_raw(wide.as_ptr()));
+            ShowWindow(hwnd, SW_SHOW);
             let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         }
+        state.by_hwnd.insert(hwnd.0 as usize, account_id.clone());
+        state.accounts.insert(
+            account_id.clone(),
+            AccountWindow {
+                hwnd,
+                controller,
+                url,
+                child: parent.is_some(),
+                bounds,
+            },
+        );
+        state.visible = Some(account_id);
     }
 
-    fn destroy_placeholder(account_id: &str) {
-        let removed = STATE.with(|state| {
-            let mut state = state.borrow_mut();
-            let removed = state.accounts.remove(account_id);
-            if let Some(acc) = &removed {
-                state.by_hwnd.remove(&(acc.hwnd.0 as isize));
+    extern "system" fn enum_main_window_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+        unsafe {
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != GetCurrentProcessId() {
+                return BOOL(1);
             }
-            removed
-        });
-        if let Some(acc) = removed {
+            let mut buf = [0u16; 128];
+            let len = GetWindowTextW(hwnd, &mut buf);
+            if len > 0 {
+                let title = String::from_utf16_lossy(&buf[..len as usize]);
+                if title.starts_with("AkariuMulti") {
+                    MAIN_HWND_CACHE.store(hwnd.0 as usize, Ordering::SeqCst);
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+    }
+
+    /// HWND jendela utama aplikasi (induk jendela anak bersih).
+    /// Dicari sekali lalu di-cache; divalidasi dengan IsWindow.
+    fn find_main_hwnd() -> Option<HWND> {
+        let cached = MAIN_HWND_CACHE.load(Ordering::SeqCst);
+        if cached != 0 {
+            let hwnd = HWND(cached as *mut core::ffi::c_void);
             unsafe {
-                let _ = DestroyWindow(acc.hwnd);
+                if IsWindow(Some(hwnd)).as_bool() {
+                    return Some(hwnd);
+                }
+            }
+            MAIN_HWND_CACHE.store(0, Ordering::SeqCst);
+        }
+        unsafe {
+            let _ = EnumWindows(Some(enum_main_window_proc), LPARAM(0));
+        }
+        let found = MAIN_HWND_CACHE.load(Ordering::SeqCst);
+        if found != 0 {
+            Some(HWND(found as *mut core::ffi::c_void))
+        } else {
+            None
+        }
+    }
+
+    fn register_window_class() {
+        if CLASS_READY.swap(1, Ordering::SeqCst) != 0 {
+            return;
+        }
+        unsafe {
+            let instance = match GetModuleHandleW(None) {
+                Ok(module) => module,
+                Err(_) => return,
+            };
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(window_proc),
+                hInstance: HINSTANCE(instance.0),
+                lpszClassName: CLASS_NAME,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+        }
+    }
+
+    fn create_window(
+        parent: Option<HWND>,
+        bounds: (i32, i32, i32, i32),
+    ) -> Result<HWND, String> {
+        unsafe {
+            let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+            let (style, ex_style, x, y, w, h, title) = match parent {
+                Some(_) => (
+                    WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0),
+                    WINDOW_EX_STYLE(0),
+                    bounds.0,
+                    bounds.1,
+                    bounds.2,
+                    bounds.3,
+                    PCWSTR::null(),
+                ),
+                None => (
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    WINDOW_EX_STYLE(0),
+                    CW_USEDEFAULT,
+                    CW_USEDEFAULT,
+                    1280,
+                    800,
+                    w!("AkariuMulti"),
+                ),
+            };
+            CreateWindowExW(
+                ex_style,
+                CLASS_NAME,
+                title,
+                style,
+                x,
+                y,
+                w,
+                h,
+                parent,
+                None,
+                Some(HINSTANCE(instance.0)),
+                None,
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+
+    extern "system" fn window_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe {
+            match msg {
+                WM_SIZE => {
+                    STATE.with(|state| {
+                        let state = state.borrow();
+                        if let Some(acc) = state
+                            .by_hwnd
+                            .get(&(hwnd.0 as usize))
+                            .and_then(|id| state.accounts.get(id))
+                        {
+                            let mut rect = RECT::default();
+                            let _ = GetClientRect(hwnd, &mut rect);
+                            let _ = acc.controller.SetBounds(rect);
+                        }
+                    });
+                    LRESULT(0)
+                }
+                WM_CLOSE => {
+                    ShowWindow(hwnd, SW_HIDE);
+                    LRESULT(0)
+                }
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             }
         }
     }
 
-    fn focus_account(account_id: &str) {
-        STATE.with(|state| {
-            if let Some(controller) = state
-                .borrow()
-                .accounts
-                .get(account_id)
-                .and_then(|acc| acc.controller.as_ref())
-            {
-                unsafe {
-                    let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-                }
+
+    fn register_handlers(webview: &ICoreWebView2, hwnd: HWND, downloads: PathBuf) {
+        unsafe {
+            if let Ok(settings) = webview.Settings() {
+                let _ = settings.SetAreDevToolsEnabled(true);
+                let _ = settings.SetAreDefaultContextMenusEnabled(true);
+                let _ = settings.SetIsZoomControlEnabled(true);
             }
-        });
+            let mut token = 0i64;
+            let nav_webview = webview.clone();
+            let _ = webview.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(
+                    move |_sender, args| {
+                        if let Some(args) = args {
+                            let mut uri_ptr = PWSTR::null();
+                            if unsafe { args.Uri(&mut uri_ptr) }.is_ok()
+                                && !uri_ptr.is_null()
+                            {
+                                let uri = take_pwstr(uri_ptr);
+                                let lower = uri.to_ascii_lowercase();
+                                if !lower.starts_with("https://") {
+                                    let _ = unsafe { args.SetCancel(true) };
+                                }
+                            }
+                        }
+                        let _ = &nav_webview;
+                        Ok(())
+                    },
+                )),
+                &mut token,
+            );
+
+            let mut token = 0i64;
+            let new_webview = webview.clone();
+            let _ = webview.add_NewWindowRequested(
+                &NewWindowRequestedEventHandler::create(Box::new(
+                    move |_sender, args| {
+                        if let Some(args) = args {
+                            let mut uri_ptr = PWSTR::null();
+                            if unsafe { args.Uri(&mut uri_ptr) }.is_ok()
+                                && !uri_ptr.is_null()
+                            {
+                                let uri = take_pwstr(uri_ptr);
+                                let wide: Vec<u16> = uri
+                                    .encode_utf16()
+                                    .chain(std::iter::once(0))
+                                    .collect();
+                                let _ = new_webview
+                                    .Navigate(PCWSTR::from_raw(wide.as_ptr()));
+                            }
+                            let _ = unsafe { args.SetHandled(true) };
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut token,
+            );
+
+            let mut token = 0i64;
+            let _ = webview.add_DocumentTitleChanged(
+                &DocumentTitleChangedEventHandler::create(Box::new(
+                    move |sender, _args| {
+                        if let Some(webview) = sender {
+                            let mut title_ptr = PWSTR::null();
+                            if unsafe { webview.DocumentTitle(&mut title_ptr) }.is_ok()
+                                && !title_ptr.is_null()
+                            {
+                                let title = take_pwstr(title_ptr);
+                                if !title.is_empty() {
+                                    let full = format!("AkariuMulti — {title}");
+                                    let wide: Vec<u16> = full
+                                        .encode_utf16()
+                                        .chain(std::iter::once(0))
+                                        .collect();
+                                    // Untuk jendela anak tidak ada title
+                                    // bar; SetWindowText tidak berbahaya.
+                                    let _ = unsafe {
+                                        SetWindowTextW(
+                                            hwnd,
+                                            PCWSTR::from_raw(wide.as_ptr()),
+                                        )
+                                    };
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut token,
+            );
+
+            if let Ok(webview4) = webview.cast::<ICoreWebView2_4>() {
+                let mut token = 0i64;
+                let downloads_dir = downloads.clone();
+                let _ = webview4.add_DownloadStarting(
+                    &DownloadStartingEventHandler::create(Box::new(
+                        move |_sender, args| {
+                            if let Some(args) = args {
+                                if let Ok(operation) =
+                                    unsafe { args.DownloadOperation() }
+                                {
+                                    let mut uri_ptr = PWSTR::null();
+                                    if unsafe { operation.Uri(&mut uri_ptr) }.is_ok()
+                                        && !uri_ptr.is_null()
+                                    {
+                                        let uri = take_pwstr(uri_ptr);
+                                        let name = uri
+                                            .rsplit('/')
+                                            .next()
+                                            .unwrap_or("download")
+                                            .split('?')
+                                            .next()
+                                            .unwrap_or("download")
+                                            .to_string();
+                                        let name = if name.is_empty() {
+                                            "download".to_string()
+                                        } else {
+                                            name
+                                        };
+                                        let target = downloads_dir.join(name);
+                                        let wide: Vec<u16> = target
+                                            .to_string_lossy()
+                                            .encode_utf16()
+                                            .chain(std::iter::once(0))
+                                            .collect();
+                                        let _ = unsafe {
+                                            args.SetResultFilePath(PCWSTR::from_raw(
+                                                wide.as_ptr(),
+                                            ))
+                                        };
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                );
+            }
+        }
     }
 
     fn create_environment(profile: &PathBuf) -> Result<ICoreWebView2Environment, String> {
-        let (tx, rx) = mpsc::channel::<Result<ICoreWebView2Environment, String>>();
-        let folder = profile.clone();
+        let folder: Vec<u16> = profile
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let (tx, rx) =
+            mpsc::channel::<Result<ICoreWebView2Environment, String>>();
         CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| {
                 let options = CoreWebView2EnvironmentOptions::default();
                 unsafe {
-                    options.set_language("id-ID".to_string());
+                    options.set_language("id-ID".to_string())?;
                 }
-                let options_iface = ICoreWebView2EnvironmentOptions::from(options);
-                let wide_folder = wide(&folder.to_string_lossy());
-                unsafe {
+                let handler_clone = handler.clone();
+                let result = unsafe {
                     CreateCoreWebView2EnvironmentWithOptions(
                         PCWSTR::null(),
-                        PCWSTR::from_raw(wide_folder.as_ptr()),
-                        &options_iface,
-                        &handler,
+                        PCWSTR::from_raw(folder.as_ptr()),
+                        &ICoreWebView2EnvironmentOptions::from(options),
+                        &handler_clone,
                     )
-                    .map_err(webview2_com::Error::WindowsError)
-                }
-            }),
-            Box::new(move |error_code, environment| {
-                let result = match (error_code, environment) {
-                    (Ok(()), Some(env)) => Ok(env),
-                    (Err(error), _) => Err(error.to_string()),
-                    _ => Err("environment kosong".to_string()),
                 };
-                let _ = tx.send(result);
-                Ok(())
+                result.map_err(webview2_com::Error::WindowsError)
             }),
         )
         .map_err(|e| e.to_string())?;
@@ -612,131 +1016,13 @@ mod imp {
         hwnd: HWND,
     ) -> Result<ICoreWebView2Controller, String> {
         let (tx, rx) = mpsc::channel::<Result<ICoreWebView2Controller, String>>();
-        let env = env.clone();
         CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| unsafe {
                 env.CreateCoreWebView2Controller(hwnd, &handler)
                     .map_err(webview2_com::Error::WindowsError)
             }),
-            Box::new(move |error_code, controller| {
-                let result = match (error_code, controller) {
-                    (Ok(()), Some(controller)) => Ok(controller),
-                    (Err(error), _) => Err(error.to_string()),
-                    _ => Err("controller kosong".to_string()),
-                };
-                let _ = tx.send(result);
-                Ok(())
-            }),
         )
         .map_err(|e| e.to_string())?;
         rx.recv().map_err(|_| "controller channel putus".to_string())?
-    }
-
-    fn register_handlers(webview: &ICoreWebView2, hwnd: HWND, downloads: &PathBuf) {
-        unsafe {
-            let mut token: i64 = 0;
-            // Hanya https yang boleh dimuat (meniru on_navigation).
-            let _ = webview.add_NavigationStarting(
-                &NavigationStartingEventHandler::create(Box::new(|_webview, args| {
-                    if let Some(args) = args {
-                        let mut uri_ptr = PWSTR::null();
-                        if unsafe { args.Uri(&mut uri_ptr) }.is_ok() {
-                            let uri = take_pwstr(uri_ptr);
-                            if !uri.starts_with("https://") {
-                                let _ = unsafe { args.SetCancel(true) };
-                            }
-                        }
-                    }
-                    Ok(())
-                })),
-                &mut token,
-            );
-            // Popup dibuka di WebView yang sama (meniru
-            // NewWindowResponse::Deny + navigasi di tempat; alur
-            // login Google tetap bekerja tanpa jendela tambahan).
-            let _ = webview.add_NewWindowRequested(
-                &NewWindowRequestedEventHandler::create(Box::new(|webview, args| {
-                    if let (Some(webview), Some(args)) = (webview, args) {
-                        let mut uri_ptr = PWSTR::null();
-                        if unsafe { args.Uri(&mut uri_ptr) }.is_ok() {
-                            let uri = take_pwstr(uri_ptr);
-                            if uri.starts_with("https://") {
-                                let _ = unsafe { args.SetHandled(true) };
-                                navigate(&webview, &uri);
-                            }
-                        }
-                    }
-                    Ok(())
-                })),
-                &mut token,
-            );
-            // Judul jendela mengikuti judul halaman.
-            let _ = webview.add_DocumentTitleChanged(
-                &DocumentTitleChangedEventHandler::create(Box::new(move |webview, _args| {
-                    if let Some(webview) = webview {
-                        let mut title_ptr = PWSTR::null();
-                        if unsafe { webview.DocumentTitle(&mut title_ptr) }.is_ok() {
-                            let title = take_pwstr(title_ptr);
-                            if !title.is_empty() {
-                                let wide_title = wide(&title);
-                                let _ = unsafe {
-                                    SetWindowTextW(hwnd, PCWSTR::from_raw(wide_title.as_ptr()))
-                                };
-                            }
-                        }
-                    }
-                    Ok(())
-                })),
-                &mut token,
-            );
-            // Unduhan diarahkan ke folder hasil aplikasi (meniru
-            // on_download di webview_manager). DownloadStarting
-            // tinggal di ICoreWebView2_4.
-            if let Ok(webview4) = webview.cast::<ICoreWebView2_4>() {
-                let downloads = downloads.to_path_buf();
-                let _ = webview4.add_DownloadStarting(
-                    &DownloadStartingEventHandler::create(Box::new(move |_webview, args| {
-                        if let Some(args) = args {
-                            if let Ok(operation) = unsafe { args.DownloadOperation() } {
-                                let mut uri_ptr = PWSTR::null();
-                                if unsafe { operation.Uri(&mut uri_ptr) }.is_ok() {
-                                    let uri = take_pwstr(uri_ptr);
-                                    let name = uri
-                                        .split(['?', '#'])
-                                        .next()
-                                        .unwrap_or("")
-                                        .rsplit('/')
-                                        .next()
-                                        .unwrap_or("")
-                                        .replace("%20", " ");
-                                    if !name.is_empty() {
-                                        let destination = downloads.join(&name);
-                                        let wide_dest = wide(&destination.to_string_lossy());
-                                        let _ = unsafe {
-                                            args.SetResultFilePath(PCWSTR::from_raw(
-                                                wide_dest.as_ptr(),
-                                            ))
-                                        };
-                                    }
-                                }
-                            }
-                        }
-                        Ok(())
-                    })),
-                    &mut token,
-                );
-            }
-        }
-    }
-
-    fn navigate(webview: &ICoreWebView2, url: &str) {
-        let wide_url = wide(url);
-        unsafe {
-            let _ = webview.Navigate(PCWSTR::from_raw(wide_url.as_ptr()));
-        }
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 }
