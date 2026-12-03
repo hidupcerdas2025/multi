@@ -67,6 +67,10 @@ pub struct StoredAccount {
     pub order: i64,
     #[serde(default)]
     pub url: Option<String>,
+    /// Mesin penampil: "clean" = jendela WebView2 bersih (keluarga
+    /// Docs/Vids), None/"tauri" = WebView wry bawaan.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 /// Membaca accounts.json yang sama dengan load_accounts, tapi sebagai
