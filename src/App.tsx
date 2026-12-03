@@ -24,6 +24,7 @@ type Account = {
   favorite: boolean
   order: number
   url?: string
+  engine?: string
 }
 // Ganti dengan link toko utama Anda (ini dipakai di halaman login awal)
 const LICENSE_PURCHASE_URL = "https://lynk.id/toko_anda" 
@@ -305,6 +306,13 @@ const createAccount = () => {
       favorite: false,
       order: accounts.length,
       url: newAccountUrl,
+      // Keluarga Docs/Vids tidak bisa dimuat WebView wry (tabrakan
+      // 'ipc'); akunnya dibuka di jendela WebView2 bersih.
+      engine:
+        newAccountUrl.includes("docs.google.com") ||
+        newAccountUrl.includes("vids.google.com")
+          ? "clean"
+          : undefined,
     }
     setAccounts([...accounts, a])
     setAddAccountOpen(false)
@@ -1397,6 +1405,13 @@ function Card({
         />
       </div>
 <h2>{a.name}</h2>
+      {(a.engine === "clean" ||
+        (a.url ?? "").includes("docs.google.com") ||
+        (a.url ?? "").includes("vids.google.com")) && (
+        <div className="warmup-box">
+          <span className="warmup-chip ready">WebView2 bersih</span>
+        </div>
+      )}
       {warmup && (
         <div className="warmup-box">
           <span className={`warmup-chip ${warmup.quarantined ? "quarantined" : warmup.status}`}>
