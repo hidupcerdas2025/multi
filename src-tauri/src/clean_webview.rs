@@ -199,8 +199,8 @@ mod imp {
         DownloadStartingEventHandler, NavigationStartingEventHandler,
         NewWindowRequestedEventHandler,
     };
-    use windows::core::{w, Interface, PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::core::{w, BOOL, Interface, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -667,7 +667,7 @@ mod imp {
             let _ = controller.SetBounds(rect);
             let _ = controller.SetIsVisible(true);
         }
-        let webview = match controller.CoreWebView2() {
+        let webview = match unsafe { controller.CoreWebView2() } {
             Ok(webview) => webview,
             Err(error) => {
                 eprintln!("clean webview: core failed: {error}");
@@ -982,29 +982,34 @@ mod imp {
     }
 
     fn create_environment(profile: &PathBuf) -> Result<ICoreWebView2Environment, String> {
-        let folder: Vec<u16> = profile
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let (tx, rx) =
-            mpsc::channel::<Result<ICoreWebView2Environment, String>>();
+        let (tx, rx) = mpsc::channel::<Result<ICoreWebView2Environment, String>>();
+        let folder = profile.clone();
         CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| {
                 let options = CoreWebView2EnvironmentOptions::default();
                 unsafe {
-                    options.set_language("id-ID".to_string())?;
+                    options.set_language("id-ID".to_string());
                 }
-                let handler_clone = handler.clone();
-                let result = unsafe {
+                let options_iface = ICoreWebView2EnvironmentOptions::from(options);
+                let wide_folder = wide(&folder.to_string_lossy());
+                unsafe {
                     CreateCoreWebView2EnvironmentWithOptions(
                         PCWSTR::null(),
-                        PCWSTR::from_raw(folder.as_ptr()),
-                        &ICoreWebView2EnvironmentOptions::from(options),
-                        &handler_clone,
+                        PCWSTR::from_raw(wide_folder.as_ptr()),
+                        &options_iface,
+                        &handler,
                     )
+                    .map_err(webview2_com::Error::WindowsError)
+                }
+            }),
+            Box::new(move |error_code, environment| {
+                let result = match (error_code, environment) {
+                    (Ok(()), Some(env)) => Ok(env),
+                    (Err(error), _) => Err(error.to_string()),
+                    _ => Err("environment kosong".to_string()),
                 };
-                result.map_err(webview2_com::Error::WindowsError)
+                let _ = tx.send(result);
+                Ok(())
             }),
         )
         .map_err(|e| e.to_string())?;
@@ -1016,13 +1021,27 @@ mod imp {
         hwnd: HWND,
     ) -> Result<ICoreWebView2Controller, String> {
         let (tx, rx) = mpsc::channel::<Result<ICoreWebView2Controller, String>>();
+        let env = env.clone();
         CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| unsafe {
                 env.CreateCoreWebView2Controller(hwnd, &handler)
                     .map_err(webview2_com::Error::WindowsError)
             }),
+            Box::new(move |error_code, controller| {
+                let result = match (error_code, controller) {
+                    (Ok(()), Some(controller)) => Ok(controller),
+                    (Err(error), _) => Err(error.to_string()),
+                    _ => Err("controller kosong".to_string()),
+                };
+                let _ = tx.send(result);
+                Ok(())
+            }),
         )
         .map_err(|e| e.to_string())?;
         rx.recv().map_err(|_| "controller channel putus".to_string())?
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 }
