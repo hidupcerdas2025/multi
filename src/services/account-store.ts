@@ -9,6 +9,7 @@ export type StoredAccount = {
   favorite: boolean
   order: number
   url?: string
+  engine?: string
 }
 
 const STORAGE_KEY = "akariumulti-accounts"
