@@ -5,6 +5,7 @@ mod account_store;
 mod service_store;
 mod license_store;
 mod webview_manager;
+mod clean_webview;
 mod api_server;
 mod jobs;
 mod automation_store;
@@ -52,6 +53,16 @@ async fn open_google_flow(
         return Err("Akses ditolak: Anda tidak memiliki lisensi yang valid. Silakan beli atau aktivasi lisensi Anda terlebih dahulu.".to_string());
     }
 
+    // AKUN KELUARGA DOCS (jendela WebView2 bersih, Tahap 1): WebView
+    // wry tidak bisa memuat Google Vids/Docs/Slides (tabrakan nama
+    // 'ipc' dengan suntikan wry), jadi akun ber-URL keluarga Docs
+    // dibuka di jendela WebView2 bersih. Bounds dari frontend tidak
+    // dipakai jalur ini (jendela sendiri; child HWND = Tahap 2).
+    #[cfg(windows)]
+    if crate::clean_webview::is_clean_url(&url) {
+        return crate::clean_webview::open(&app, account_id, url);
+    }
+
     let operation_app = app.clone();
     run_on_ui_thread(&app, move || {
         webview_manager::open(&operation_app, account_id, url, x, y, width, height) 
@@ -64,6 +75,10 @@ async fn close_google_flow(
     app: tauri::AppHandle,
     account_id: Option<String>,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::clean_webview::owns_account(account_id.as_deref()) {
+        return crate::clean_webview::close(account_id);
+    }
     let operation_app = app.clone();
     run_on_ui_thread(&app, move || {
         webview_manager::close(&operation_app, account_id)
@@ -75,6 +90,10 @@ async fn reload_google_flow(
     app: tauri::AppHandle,
     account_id: String,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::clean_webview::owns_account(Some(&account_id)) {
+        return crate::clean_webview::reload(account_id);
+    }
     let operation_app = app.clone();
     run_on_ui_thread(&app, move || {
         webview_manager::reload(&operation_app, account_id)
@@ -114,6 +133,10 @@ async fn remove_google_flow_account(
     app: tauri::AppHandle,
     account_id: String,
 ) -> Result<bool, String> {
+    #[cfg(windows)]
+    if crate::clean_webview::owns_account(Some(&account_id)) {
+        let _ = crate::clean_webview::destroy(account_id.clone());
+    }
     let operation_app = app.clone();
     run_on_ui_thread(&app, move || {
         webview_manager::remove(&operation_app, account_id)
