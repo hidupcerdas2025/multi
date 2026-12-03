@@ -105,7 +105,16 @@ mod imp {
     use tauri::{AppHandle, Manager, Runtime};
 
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
-    use webview2_com::*;
+    // SENGAJA tidak glob-import webview2_com::* — crate itu
+    // mengekspor alias `Result<T>` sendiri yang akan menimpa
+    // std::result::Result di modul ini.
+    use webview2_com::{
+        take_pwstr, CoreWebView2EnvironmentOptions,
+        CreateCoreWebView2ControllerCompletedHandler,
+        CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+        DownloadStartingEventHandler, NavigationStartingEventHandler,
+        NewWindowRequestedEventHandler,
+    };
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
