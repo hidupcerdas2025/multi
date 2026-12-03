@@ -53,15 +53,30 @@ async fn open_google_flow(
         return Err("Akses ditolak: Anda tidak memiliki lisensi yang valid. Silakan beli atau aktivasi lisensi Anda terlebih dahulu.".to_string());
     }
 
-    // AKUN KELUARGA DOCS (jendela WebView2 bersih, Tahap 1): WebView
-    // wry tidak bisa memuat Google Vids/Docs/Slides (tabrakan nama
-    // 'ipc' dengan suntikan wry), jadi akun ber-URL keluarga Docs
-    // dibuka di jendela WebView2 bersih. Bounds dari frontend tidak
-    // dipakai jalur ini (jendela sendiri; child HWND = Tahap 2).
+    // AKUN MESIN BERSIH (Tahap 2): WebView wry tidak bisa memuat
+    // Google Vids/Docs/Slides (tabrakan nama 'ipc' dengan suntikan
+    // wry), jadi akun beregine "clean" (atau ber-URL keluarga Docs)
+    // dibuka sebagai jendela anak WebView2 bersih di area yang sama.
     #[cfg(windows)]
-    if crate::clean_webview::is_clean_url(&url) {
-        return crate::clean_webview::open(&app, account_id, url);
+    if crate::clean_webview::is_clean_account(&app, &account_id, &url) {
+        // Sembunyikan WebView wry yang sedang aktif agar tidak
+        // bertumpuk dengan jendela bersih di area yang sama.
+        let hide_app = app.clone();
+        let _ = run_on_ui_thread(&app, move || {
+            webview_manager::close(&hide_app, None)
+        })
+        .await;
+        let scale = app
+            .get_webview_window("main")
+            .and_then(|w| w.scale_factor().ok())
+            .unwrap_or(1.0);
+        return crate::clean_webview::open(
+            &app, account_id, url, x, y, width, height, scale,
+        );
     }
+    // Jalur wry: sembunyikan jendela bersih yang sedang tampil.
+    #[cfg(windows)]
+    crate::clean_webview::hide_active();
 
     let operation_app = app.clone();
     run_on_ui_thread(&app, move || {
@@ -106,6 +121,10 @@ async fn navigate_google_flow(
     account_id: String,
     url: String,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::clean_webview::owns_account(Some(&account_id)) {
+        return crate::clean_webview::navigate(account_id, url);
+    }
     let operation_app = app.clone();
     run_on_ui_thread(&app, move || {
         webview_manager::navigate(&operation_app, account_id, url)
@@ -121,6 +140,14 @@ async fn resize_google_flow(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::clean_webview::owns_account(Some(&account_id)) {
+        let scale = app
+            .get_webview_window("main")
+            .and_then(|w| w.scale_factor().ok())
+            .unwrap_or(1.0);
+        return crate::clean_webview::set_bounds(account_id, x, y, width, height, scale);
+    }
     let operation_app = app.clone();
     run_on_ui_thread(&app, move || {
         webview_manager::resize(&operation_app, account_id, x, y, width, height)
