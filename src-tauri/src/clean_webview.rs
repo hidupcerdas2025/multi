@@ -245,6 +245,24 @@ mod imp {
         },
     }
 
+    /// Catatan diagnostik ke folder hasil aplikasi (clean-webview.log)
+    /// — eprintln tidak terlihat di build rilis.
+    fn clean_log(downloads: &PathBuf, msg: &str) {
+        let path = downloads.join("clean-webview.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(file, "[{secs}] {msg}");
+        }
+    }
+
     fn phys(v: f64, scale: f64) -> i32 {
         (v * scale).round() as i32
     }
@@ -582,6 +600,13 @@ mod imp {
         bounds: (i32, i32, i32, i32),
     ) {
         touch(state, &account_id);
+        clean_log(
+            &downloads,
+            &format!(
+                "open account={account_id} bounds={bounds:?} existing={}",
+                state.accounts.contains_key(&account_id)
+            ),
+        );
         if let Some(acc) = state.accounts.get_mut(&account_id) {
             acc.bounds = bounds;
             let hwnd = acc.hwnd;
@@ -593,12 +618,12 @@ mod imp {
                 if acc.child {
                     let _ = SetWindowPos(
                         hwnd,
-                        None,
+                        Some(HWND_TOP),
                         bounds.0,
                         bounds.1,
                         bounds.2,
                         bounds.3,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+                        SWP_NOACTIVATE,
                     );
                     let mut rect = RECT::default();
                     let _ = GetClientRect(hwnd, &mut rect);
@@ -634,17 +659,44 @@ mod imp {
         }
 
         let parent = find_main_hwnd();
+        clean_log(
+            &downloads,
+            &format!(
+                "parent={:?}",
+                parent.map(|h| h.0 as usize)
+            ),
+        );
         let hwnd = match create_window(parent, bounds) {
             Ok(hwnd) => hwnd,
             Err(error) => {
-                eprintln!("clean webview: create window failed: {error}");
+                clean_log(&downloads, &format!("create window failed: {error}"));
                 return;
             }
         };
+        unsafe {
+            let mut crect = RECT::default();
+            let _ = GetClientRect(hwnd, &mut crect);
+            let mut wrect = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut wrect);
+            clean_log(
+                &downloads,
+                &format!(
+                    "window created hwnd={:?} client={}x{} window_rect=({},{})-({},{}) visible={}",
+                    hwnd.0 as usize,
+                    crect.right - crect.left,
+                    crect.bottom - crect.top,
+                    wrect.left,
+                    wrect.top,
+                    wrect.right,
+                    wrect.bottom,
+                    IsWindowVisible(hwnd).as_bool()
+                ),
+            );
+        }
         let env = match create_environment(&profile) {
             Ok(env) => env,
             Err(error) => {
-                eprintln!("clean webview: create environment failed: {error}");
+                clean_log(&downloads, &format!("create environment failed: {error}"));
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -654,7 +706,7 @@ mod imp {
         let controller = match create_controller(&env, hwnd) {
             Ok(controller) => controller,
             Err(error) => {
-                eprintln!("clean webview: create controller failed: {error}");
+                clean_log(&downloads, &format!("create controller failed: {error}"));
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -670,7 +722,7 @@ mod imp {
         let webview = match unsafe { controller.CoreWebView2() } {
             Ok(webview) => webview,
             Err(error) => {
-                eprintln!("clean webview: core failed: {error}");
+                clean_log(&downloads, &format!("core failed: {error}"));
                 unsafe {
                     let _ = controller.Close();
                     let _ = DestroyWindow(hwnd);
@@ -678,13 +730,34 @@ mod imp {
                 return;
             }
         };
-        register_handlers(&webview, hwnd, downloads);
+        register_handlers(&webview, hwnd, downloads.clone());
         unsafe {
             let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
             let _ = webview.Navigate(PCWSTR::from_raw(wide.as_ptr()));
             ShowWindow(hwnd, SW_SHOW);
+            // Angkat ke z-order teratas di antara jendela anak induk
+            // (WebView UI aplikasi adalah saudara seinduk) dan pasang
+            // ulang bounds+visible sesudah tampil — obat untuk area
+            // hitam walau jendela hidup.
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let mut rect = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rect);
+            let _ = controller.SetBounds(rect);
+            let _ = controller.SetIsVisible(true);
             let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         }
+        clean_log(
+            &downloads,
+            &format!("navigated account={account_id} url={url}"),
+        );
         state.by_hwnd.insert(hwnd.0 as usize, account_id.clone());
         state.accounts.insert(
             account_id.clone(),
