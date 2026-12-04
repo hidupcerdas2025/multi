@@ -872,7 +872,7 @@ mod imp {
                 reply,
             } => {
                 let result = match state.accounts.get(&account_id) {
-                    Some(acc) => unsafe { acc.controller.ZoomFactor(zoom) }
+                    Some(acc) => unsafe { acc.controller.SetZoomFactor(zoom) }
                         .map_err(|error| error.to_string()),
                     None => Err("jendela bersih tidak ditemukan".to_string()),
                 };
@@ -955,7 +955,7 @@ mod imp {
                 let _ = acc.controller.MoveFocus(
                     COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
                 );
-                let _ = acc.controller.ZoomFactor(zoom);
+                let _ = acc.controller.SetZoomFactor(zoom);
                 if url_changed {
                     if let Ok(core) = acc.controller.CoreWebView2() {
                         let wide: Vec<u16> =
@@ -1095,7 +1095,7 @@ mod imp {
         );
         if let Some(acc) = state.accounts.get(&account_id) {
             unsafe {
-                let _ = acc.controller.ZoomFactor(zoom);
+                let _ = acc.controller.SetZoomFactor(zoom);
             }
         }
         state.visible = Some(account_id);
