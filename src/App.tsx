@@ -166,6 +166,7 @@ const [view, setView] = useState<string>("accounts")
   }
   const [newAccountName, setNewAccountName] = useState("") 
   const [newAccountUrl, setNewAccountUrl] = useState("https://flow.google")
+  const [newAccountEngine, setNewAccountEngine] = useState("auto")
   const [addAccountError, setAddAccountError] = useState("")
   // ========================================================
   
@@ -245,6 +246,7 @@ useEffect(() => {
   }
   const handleAddAccount = () => {
     setNewAccountName("")
+    setNewAccountEngine("auto")
     setAddAccountError("")
     setAddAccountOpen(true)
   }
@@ -306,13 +308,18 @@ const createAccount = () => {
       favorite: false,
       order: accounts.length,
       url: newAccountUrl,
-      // Keluarga Docs/Vids tidak bisa dimuat WebView wry (tabrakan
-      // 'ipc'); akunnya dibuka di jendela WebView2 bersih.
+      // Pilihan mesin tampilan dari dialog menang; "auto" menebak
+      // dari URL (keluarga Docs/Vids tidak bisa dimuat WebView wry
+      // karena tabrakan 'ipc', jadi masuk jendela WebView2 bersih).
       engine:
-        newAccountUrl.includes("docs.google.com") ||
-        newAccountUrl.includes("vids.google.com")
+        newAccountEngine === "clean"
           ? "clean"
-          : undefined,
+          : newAccountEngine === "tauri"
+            ? "tauri"
+            : newAccountUrl.includes("docs.google.com") ||
+                newAccountUrl.includes("vids.google.com")
+              ? "clean"
+              : undefined,
     }
     setAccounts([...accounts, a])
     setAddAccountOpen(false)
@@ -793,6 +800,24 @@ const visible = useMemo(() => {
                   <option key={service.id} value={service.url}>{service.name}</option>
                 ))}
               </select>
+
+              <select
+                value={newAccountEngine}
+                onChange={(e) => setNewAccountEngine(e.target.value)}
+                style={{ width: "100%", height: "46px", marginTop: "10px", borderRadius: "10px", background: "var(--bg-panel)", color: "var(--text)", border: "1px solid var(--border)", padding: "0 14px" }}
+              >
+                <option value="auto">Display engine: Automatic</option>
+                <option value="clean">Display engine: Clean WebView2</option>
+                <option value="tauri">Display engine: Standard WebView</option>
+              </select>
+
+              {newAccountEngine === "clean" && (
+                <p className="dialog-note">
+                  The clean WebView2 engine loads Google Docs-family sites
+                  (Vids, Docs, Slides) and any site the standard WebView
+                  cannot load.
+                </p>
+              )}
 
               {newAccountUrl.includes("flow.google") && (
                 <p className="dialog-note">
@@ -1406,8 +1431,9 @@ function Card({
       </div>
 <h2>{a.name}</h2>
       {(a.engine === "clean" ||
-        (a.url ?? "").includes("docs.google.com") ||
-        (a.url ?? "").includes("vids.google.com")) && (
+        (a.engine !== "tauri" &&
+          ((a.url ?? "").includes("docs.google.com") ||
+            (a.url ?? "").includes("vids.google.com")))) && (
         <div className="warmup-box">
           <span className="warmup-chip ready">WebView2 bersih</span>
         </div>
