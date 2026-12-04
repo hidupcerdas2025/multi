@@ -1219,36 +1219,120 @@ mod imp {
                                 if let Ok(operation) =
                                     unsafe { args.DownloadOperation() }
                                 {
-                                    let mut uri_ptr = PWSTR::null();
-                                    if unsafe { operation.Uri(&mut uri_ptr) }.is_ok()
-                                        && !uri_ptr.is_null()
-                                    {
-                                        let uri = take_pwstr(uri_ptr);
-                                        let name = uri
-                                            .rsplit('/')
-                                            .next()
-                                            .unwrap_or("download")
-                                            .split('?')
-                                            .next()
-                                            .unwrap_or("download")
-                                            .to_string();
-                                        let name = if name.is_empty() {
-                                            "download".to_string()
-                                        } else {
-                                            name
-                                        };
-                                        let target = downloads_dir.join(name);
-                                        let wide: Vec<u16> = target
-                                            .to_string_lossy()
-                                            .encode_utf16()
-                                            .chain(std::iter::once(0))
-                                            .collect();
-                                        let _ = unsafe {
-                                            args.SetResultFilePath(PCWSTR::from_raw(
-                                                wide.as_ptr(),
-                                            ))
-                                        };
+                                    // Nama berkas usulan WebView2 (dari
+                                    // Content-Disposition server) adalah
+                                    // tebakan terbaik; URI hanya cadangan.
+                                    let mut suggested = String::new();
+                                    let mut suggested_ptr = PWSTR::null();
+                                    if unsafe {
+                                        args.ResultFilePath(&mut suggested_ptr)
                                     }
+                                    .is_ok()
+                                        && !suggested_ptr.is_null()
+                                    {
+                                        suggested = take_pwstr(suggested_ptr);
+                                    }
+                                    let mut name = PathBuf::from(&suggested)
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_default();
+                                    if name.is_empty() {
+                                        let mut uri_ptr = PWSTR::null();
+                                        if unsafe { operation.Uri(&mut uri_ptr) }
+                                            .is_ok()
+                                            && !uri_ptr.is_null()
+                                        {
+                                            let uri = take_pwstr(uri_ptr);
+                                            name = uri
+                                                .rsplit('/')
+                                                .next()
+                                                .unwrap_or("download")
+                                                .split('?')
+                                                .next()
+                                                .unwrap_or("download")
+                                                .to_string();
+                                        }
+                                    }
+                                    // Bersihkan karakter terlarang Windows.
+                                    let mut name: String = name
+                                        .chars()
+                                        .map(|c| {
+                                            if matches!(
+                                                c,
+                                                '<' | '>' | ':' | '"' | '/'
+                                                    | '\\' | '|' | '?' | '*'
+                                            ) || (c as u32) < 32
+                                            {
+                                                '_'
+                                            } else {
+                                                c
+                                            }
+                                        })
+                                        .collect();
+                                    name = name
+                                        .trim()
+                                        .trim_end_matches('.')
+                                        .to_string();
+                                    if name.is_empty() {
+                                        name = "download".to_string();
+                                    }
+                                    // Jangan timpa berkas yang sudah ada:
+                                    // unduhan kedua bernama sama bisa gagal
+                                    // karena berkas pertama terkunci.
+                                    let mut target = downloads_dir.join(&name);
+                                    if target.exists() {
+                                        let stem = target
+                                            .file_stem()
+                                            .map(|s| {
+                                                s.to_string_lossy().to_string()
+                                            })
+                                            .unwrap_or_default();
+                                        let ext = target
+                                            .extension()
+                                            .map(|e| {
+                                                e.to_string_lossy().to_string()
+                                            })
+                                            .unwrap_or_default();
+                                        let mut n = 1u32;
+                                        loop {
+                                            let candidate = if ext.is_empty() {
+                                                downloads_dir.join(format!(
+                                                    "{stem} ({n})"
+                                                ))
+                                            } else {
+                                                downloads_dir.join(format!(
+                                                    "{stem} ({n}).{ext}"
+                                                ))
+                                            };
+                                            if !candidate.exists() {
+                                                target = candidate;
+                                                break;
+                                            }
+                                            n += 1;
+                                        }
+                                    }
+                                    clean_log(
+                                        &downloads_dir,
+                                        &format!(
+                                            "unduhan mulai: usulan={suggested:?} tujuan={target:?}"
+                                        ),
+                                    );
+                                    let wide: Vec<u16> = target
+                                        .to_string_lossy()
+                                        .encode_utf16()
+                                        .chain(std::iter::once(0))
+                                        .collect();
+                                    let hasil = unsafe {
+                                        args.SetResultFilePath(PCWSTR::from_raw(
+                                            wide.as_ptr(),
+                                        ))
+                                    };
+                                    clean_log(
+                                        &downloads_dir,
+                                        &format!(
+                                            "unduhan SetResultFilePath: {hasil:?}"
+                                        ),
+                                    );
                                 }
                             }
                             Ok(())
