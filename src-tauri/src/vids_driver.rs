@@ -153,7 +153,7 @@ fn find_button_script(aria_prefix: &str, text_exact: &str) -> String {
 }
 
 /// Skrip pencari kolom prompt (dua kemungkinan aria-label).
-const FIND_PROMPT_FIELD: &str = r#"(()=>{const f=[...document.querySelectorAll('[aria-label^="Deskripsikan video"],[aria-label^="Tentukan cara"]')].find(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;});if(!f)return JSON.stringify({found:false});const r=f.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2,text:f.textContent||''});})()"#;
+const FIND_PROMPT_FIELD: &str = r#"(()=>{const f=[...document.querySelectorAll('[aria-label^="Deskripsikan video"],[aria-label^="Tentukan cara"]')].find(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;});if(!f)return JSON.stringify({found:false});const r=f.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width*0.25,y:r.y+r.height-14,text:f.textContent||''});})()"#;
 
 fn set_stage(app: &AppHandle, job: &mut Job, stage: &str) {
     job.stage = stage.to_string();
@@ -431,42 +431,63 @@ fn open_panel(ctx: &mut Ctx) -> Result<(), String> {
 /// penghitung "N/3 dipilih" naik.
 fn upload_files(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
     let input_dir = jobs::jobs_dir(app)?.join(&job.id).join("input");
-    for (index, name) in job.files.iter().enumerate() {
-        let path = input_dir.join(name);
-        let path_str = path.to_string_lossy().to_string();
+    if job.files.is_empty() {
+        return Ok(());
+    }
+    // Buka sheet bahan SEKALI: klik tombol tambah bisa tertelan
+    // animasi sheet (terbukti Tahap C — klik pertama driver gagal,
+    // klik manual sesudah panel diam berhasil), jadi coba sampai
+    // 3x. Sesudah sheet terbuka, input file TETAP di DOM untuk
+    // semua berkas berikutnya (terbukti: penghitung naik 1/3 ->
+    // 2/3 -> 3/3 tanpa klik ulang).
+    let input_probe =
+        "(()=>JSON.stringify({ok:document.querySelectorAll('input[type=file]').length>0}))()";
+    let mut opened = ctx.wait_for(input_probe, 2, 1);
+    let mut attempt = 0;
+    while !opened && attempt < 3 {
+        attempt += 1;
         let add = ctx
             .eval(&find_button_script("Tambahkan avatar atau bahan", ""))
             .map_err(|e| format!("vids_upload_failed: {e}"))?;
         let (x, y) = point(&add).ok_or_else(|| "vids_upload_failed".to_string())?;
         ctx.click(x, y, "Tambahkan avatar atau bahan", "vids_upload_failed")?;
         sleep(1);
-        // Di sebagian akun klik itu membuka menu ubin: pilih Upload.
-        let tile = ctx
-            .eval(&find_button_script("", "Upload"))
-            .unwrap_or(serde_json::Value::Null);
-        if let Some((tx, ty)) = point(&tile) {
-            ctx.click(tx, ty, "ubin Upload", "vids_upload_failed")?;
-            sleep(1);
+        if !ctx.wait_for(input_probe, 2, 1) {
+            // Di sebagian akun klik itu membuka menu ubin: pilih Upload.
+            let tile = ctx
+                .eval(&find_button_script("", "Upload"))
+                .unwrap_or(serde_json::Value::Null);
+            if let Some((tx, ty)) = point(&tile) {
+                ctx.click(tx, ty, "ubin Upload", "vids_upload_failed")?;
+                sleep(1);
+            }
         }
-        let has_input = ctx.wait_for(
-            "(()=>JSON.stringify({ok:document.querySelectorAll('input[type=file]').length>0}))()",
-            12,
-            1,
-        );
-        if !has_input {
-            return Err("vids_upload_failed".to_string());
+        opened = ctx.wait_for(input_probe, 6, 1);
+        if !opened {
+            ctx.log(&format!("input file belum muncul (percobaan {attempt}/3)"));
         }
+    }
+    if !opened {
+        return Err("vids_upload_failed".to_string());
+    }
+    for (index, name) in job.files.iter().enumerate() {
+        let path = input_dir.join(name);
+        let path_str = path.to_string_lossy().to_string();
         clean_webview::upload_files(ctx.account_id.clone(), vec![path_str], None)
             .map_err(|e| format!("vids_upload_failed: {e}"))?;
         ctx.log(&format!("berkas {} terpasang, menunggu penghitung", index + 1));
         let want = index + 1;
+        // Bukti terpasang: penghitung "N/3 dipilih" ATAU chip
+        // GambarN di kolom prompt (pada berkas terakhir sheet
+        // menutup sendiri dan teks penghitung hilang — terbukti
+        // Tahap C).
         let counter_script = format!(
-            r#"(()=>{{const m=(document.body.innerText||'').match(/(\d)\/3 dipilih/);return JSON.stringify({{ok:!!m&&parseInt(m[1])>={want}}});}})()"#
+            r#"(()=>{{const t=document.body.innerText||'';const m=t.match(/(\d)\/3 dipilih/);return JSON.stringify({{ok:(!!m&&parseInt(m[1])>={want})||t.includes('Gambar{want}')}});}})()"#
         );
         if !ctx.wait_for(&counter_script, 30, 2) {
             return Err("vids_upload_failed".to_string());
         }
-        ctx.log(&format!("penghitung bahan {want}/3 terverifikasi"));
+        ctx.log(&format!("bahan {want} terverifikasi terpasang"));
     }
     Ok(())
 }
@@ -724,17 +745,23 @@ fn wait_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
 /// Sisipkan klip ke timeline bila tombolnya ada, lalu pastikan
 /// timeline memuat klip video.
 fn insert_clip(ctx: &mut Ctx) -> Result<(), String> {
-    let btn = ctx
-        .eval(&find_button_script("", "Sisipkan"))
-        .unwrap_or(serde_json::Value::Null);
+    // Pencari khusus panel: di tata letak lebar tombolnya
+    // ber-aria-label "Sisipkan video"; di tata letak sempit
+    // aria-label KOSONG dan teksnya persis "Sisipkan" (terbukti
+    // Tahap C). Menu atas "Sisipkan" tidak boleh tertukar.
+    let finder = r#"(()=>{const c=[...document.querySelectorAll('[role=complementary]')].find(e=>e.getBoundingClientRect().width>0);const scope=c||document;const bs=[...scope.querySelectorAll('button')];const b=bs.find(e=>(e.getAttribute('aria-label')||'').startsWith('Sisipkan video'))||bs.find(e=>(e.textContent||'').trim()==='Sisipkan');if(!b)return JSON.stringify({found:false});const r=b.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#;
+    let btn = ctx.eval(finder).unwrap_or(serde_json::Value::Null);
     if let Some((x, y)) = point(&btn) {
         ctx.click(x, y, "Sisipkan", "vids_insert_failed")?;
         sleep(3);
     } else {
         ctx.log("tombol Sisipkan tidak ada — klip diduga sudah di timeline");
     }
+    // Verifikasi: adegan tidak lagi kosong. (Elemen <video>
+    // pratinjau di panel tidak cukup — ia ada bahkan sebelum
+    // klip disisipkan.)
     let has_clip = ctx.wait_for(
-        "(()=>JSON.stringify({ok:document.querySelectorAll('video').length>0}))()",
+        "(()=>{const t=document.body.innerText||'';return JSON.stringify({ok:!t.includes('tidak memiliki objek')&&!t.includes('has no objects')});})()",
         15,
         2,
     );
