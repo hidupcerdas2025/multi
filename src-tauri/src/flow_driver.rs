@@ -791,9 +791,20 @@ enum SearchOutcome {
 /// Ketik nama di "Telusuri aset" dengan paste asli lalu tunggu
 /// saringan stabil (port pickerSearch).
 fn picker_search(ctx: &mut Ctx, name: &str) -> SearchOutcome {
-    let input = ctx
-        .eval("(()=>{const i=document.querySelector('input[aria-label=\"Telusuri aset\"]');if(!i)return JSON.stringify({found:false});const r=i.getBoundingClientRect();if(r.width<=0||r.height<=0)return JSON.stringify({found:false});return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()")
-        .unwrap_or(serde_json::Value::Null);
+    // Titik kolom dibaca dengan pengulangan singkat: picker
+    // yang baru terbuka bisa belum merender kolomnya pada
+    // bacaan pertama (satu bacaan gagal tidak berarti kolom
+    // tidak ada).
+    let input_script = "(()=>{const i=document.querySelector('input[aria-label=\"Telusuri aset\"]');if(!i)return JSON.stringify({found:false});const r=i.getBoundingClientRect();if(r.width<=0||r.height<=0)return JSON.stringify({found:false});return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()";
+    let mut input = serde_json::Value::Null;
+    let input_deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        input = ctx.eval(input_script).unwrap_or(serde_json::Value::Null);
+        if point(&input).is_some() || Instant::now() >= input_deadline {
+            break;
+        }
+        sleep_ms(400);
+    }
     if point(&input).is_none() {
         return SearchOutcome::NoField;
     }
@@ -918,11 +929,23 @@ fn upload_one(ctx: &mut Ctx, name: &str, path: &str) -> Result<String, String> {
                 .unwrap_or_default()
         })
         .unwrap_or_default();
-    let up = ctx
-        .eval(&script(
-            "(()=>{const b=[...document.querySelectorAll('button')].find(e=>ctext(e).includes('Upload media'));const p=pt(b);return p?{found:true,...p}:{found:false};})()",
-        ))
-        .map_err(|e| format!("flow_upload_failed: {e}"))?;
+    // Tunggu tombol Upload media benar-benar tampil (maks
+    // 10 dtk, paritas waitFor skrip) — satu bacaan sesaat bisa
+    // mendahului render picker.
+    let up_script = script(
+        "(()=>{const b=[...document.querySelectorAll('button')].find(e=>ctext(e).includes('Upload media'));const p=pt(b);return p?{found:true,...p}:{found:false};})()",
+    );
+    let up_deadline = Instant::now() + Duration::from_secs(10);
+    let mut up = serde_json::Value::Null;
+    loop {
+        up = ctx
+            .eval(&up_script)
+            .map_err(|e| format!("flow_upload_failed: {e}"))?;
+        if point(&up).is_some() || Instant::now() >= up_deadline {
+            break;
+        }
+        sleep_ms(400);
+    }
     ctx.click_pt(&up, "Upload media", "flow_upload_failed")?;
     let has_input = bool_script("!!document.querySelector('input[type=\"file\"]')");
     if !ctx.wait_for(&has_input, 10, 400) {
@@ -998,19 +1021,41 @@ fn attach_files(ctx: &mut Ctx, files: &[(String, String)]) -> Result<(), String>
         );
     }
 
-    // Buka picker lewat tombol tambah bahan.
-    let picker_open = ctx
-        .eval(&script("(()=>({open:pickerOptions().length>0}))()"))
-        .map(|v| v.get("open").and_then(|x| x.as_bool()) == Some(true))
+    // Buka picker lewat tombol tambah bahan. Klik tunggal bisa
+    // tertelan transisi panel (terbukti pada uji driver pertama
+    // 2026-12-04 22:23: picker tidak terbuka sama sekali dan
+    // langkah upload gagal membaca tombol Upload media; klik
+    // ulang via API sesudahnya membuka picker dengan normal) —
+    // jadi pembukaan diverifikasi dari bukti picker (kolom
+    // Telusuri aset / tombol Upload media / opsi) dan klik
+    // diulang sampai 3x.
+    let picker_evidence = "(()=>JSON.stringify(!!(document.querySelector('input[aria-label=\"Telusuri aset\"]')||document.querySelectorAll('[role=\"option\"]').length>0||[...document.querySelectorAll('button')].some(e=>(e.textContent||'').includes('Upload media')))))()";
+    let mut picker_open = ctx
+        .eval(picker_evidence)
+        .map(|v| v.as_bool() == Some(true))
         .unwrap_or(false);
     if !picker_open {
-        let add = ctx
-            .eval(&script(
-                "(()=>{const b=byAria('Tambahkan bahan');const p=pt(b);return p?{found:true,...p}:{found:false};})()",
-            ))
-            .map_err(|e| format!("flow_upload_failed: {e}"))?;
-        ctx.click_pt(&add, "Tambahkan bahan", "flow_upload_failed")?;
-        sleep_ms(1500);
+        for attempt in 1..=3 {
+            let add = ctx
+                .eval(&script(
+                    "(()=>{const b=byAria('Tambahkan bahan');const p=pt(b);return p?{found:true,...p}:{found:false};})()",
+                ))
+                .map_err(|e| format!("flow_upload_failed: {e}"))?;
+            ctx.click_pt(&add, "Tambahkan bahan", "flow_upload_failed")?;
+            if ctx.wait_for(picker_evidence, 8, 400) {
+                picker_open = true;
+                break;
+            }
+            ctx.log(&format!(
+                "picker belum terbuka sesudah klik ke-{attempt} - klik ulang"
+            ));
+        }
+        if !picker_open {
+            return Err(
+                "flow_upload_failed: picker tidak terbuka sesudah 3x klik Tambahkan bahan"
+                    .to_string(),
+            );
+        }
     }
     install_guard(ctx);
 
