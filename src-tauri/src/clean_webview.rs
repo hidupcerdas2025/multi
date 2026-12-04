@@ -44,26 +44,20 @@ pub fn is_clean_url(url: &str) -> bool {
 }
 
 /// Apakah akun ini harus dibuka di jendela bersih? Field `engine`
-/// pada akun yang menang; URL keluarga Docs adalah cadangan untuk
-/// akun yang dibuat sebelum field engine ada.
+/// eksplisit pada akun selalu menang ("clean" = bersih, "tauri" =
+/// bawaan walau URL-nya keluarga Docs); tanpa field itu, URL
+/// keluarga Docs adalah tebakannya (akun lama sebelum field ada).
 pub fn is_clean_account<R: Runtime>(app: &AppHandle<R>, account_id: &str, url: &str) -> bool {
-    if is_clean_url(url) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(accounts) = crate::account_store::load_accounts_vec(app) {
-            if accounts
-                .iter()
-                .any(|a| a.id == account_id && a.engine.as_deref() == Some("clean"))
-            {
-                return true;
+    if let Ok(accounts) = crate::account_store::load_accounts_vec(app) {
+        if let Some(account) = accounts.iter().find(|a| a.id == account_id) {
+            match account.engine.as_deref() {
+                Some("clean") => return true,
+                Some("tauri") => return false,
+                _ => {}
             }
         }
     }
-    let _ = app;
-    let _ = account_id;
-    false
+    is_clean_url(url)
 }
 
 #[cfg(windows)]
@@ -168,6 +162,65 @@ pub fn destroy(_account_id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Eval dengan nilai balik (Tahap 3): menjalankan skrip di halaman
+/// akun bersih dan mengembalikan hasilnya sebagai teks JSON —
+/// peningkatan dari eval WebView wry yang hanya kirim-lupakan.
+#[cfg(windows)]
+pub fn eval_value(account_id: String, script: String) -> Result<String, String> {
+    imp::eval_value(account_id, script)
+}
+
+#[cfg(not(windows))]
+pub fn eval_value(_account_id: String, _script: String) -> Result<String, String> {
+    Err("Jendela bersih hanya tersedia di Windows".to_string())
+}
+
+/// Klik menyerupai manual (Tahap 3): mouse bergerak menyusuri
+/// lintasan melengkung dengan jeda antar-langkah, menekan dan
+/// melepas dengan jeda — semua sebagai kejadian CDP tepercaya.
+#[cfg(windows)]
+pub fn human_click(account_id: String, x: f64, y: f64) -> Result<(), String> {
+    imp::human_click(account_id, x, y)
+}
+
+#[cfg(not(windows))]
+pub fn human_click(_account_id: String, _x: f64, _y: f64) -> Result<(), String> {
+    Err("Jendela bersih hanya tersedia di Windows".to_string())
+}
+
+/// Tempel menyerupai manual (Tahap 3): teks dipasang ke clipboard
+/// Windows lalu Ctrl+V dikirim sebagai kejadian tombol CDP,
+/// sehingga halaman menerima kejadian paste asli berisi teks itu.
+#[cfg(windows)]
+pub fn paste_text(account_id: String, text: String) -> Result<(), String> {
+    imp::paste_text(account_id, text)
+}
+
+#[cfg(not(windows))]
+pub fn paste_text(_account_id: String, _text: String) -> Result<(), String> {
+    Err("Jendela bersih hanya tersedia di Windows".to_string())
+}
+
+/// Unggah berkas (Tahap 3): memasang berkas PC ke elemen
+/// input[type=file] halaman lewat CDP DOM.setFileInputFiles.
+#[cfg(windows)]
+pub fn upload_files(
+    account_id: String,
+    files: Vec<String>,
+    selector: Option<String>,
+) -> Result<(), String> {
+    imp::upload_files(account_id, files, selector)
+}
+
+#[cfg(not(windows))]
+pub fn upload_files(
+    _account_id: String,
+    _files: Vec<String>,
+    _selector: Option<String>,
+) -> Result<(), String> {
+    Err("Jendela bersih hanya tersedia di Windows".to_string())
+}
+
 /// Apakah akun ini sedang dimiliki jalur bersih? Dipakai lib.rs
 /// untuk mengarahkan close/reload/resize/navigate/remove tanpa
 /// perlu tahu URL-nya.
@@ -193,14 +246,20 @@ mod imp {
     // mengekspor alias `Result<T>` sendiri yang akan menimpa
     // std::result::Result di modul ini.
     use webview2_com::{
-        take_pwstr, CoreWebView2EnvironmentOptions,
-        CreateCoreWebView2ControllerCompletedHandler,
+        take_pwstr, CallDevToolsProtocolMethodCompletedHandler,
+        CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
         CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-        DownloadStartingEventHandler, NavigationStartingEventHandler,
-        NewWindowRequestedEventHandler,
+        DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+        NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     };
     use windows::core::{w, BOOL, Interface, PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -232,6 +291,28 @@ mod imp {
         Navigate {
             account_id: String,
             url: String,
+        },
+        Eval {
+            account_id: String,
+            script: String,
+            reply: mpsc::Sender<Result<String, String>>,
+        },
+        Click {
+            account_id: String,
+            x: f64,
+            y: f64,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        Paste {
+            account_id: String,
+            text: String,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        Upload {
+            account_id: String,
+            files: Vec<String>,
+            selector: Option<String>,
+            reply: mpsc::Sender<Result<(), String>>,
         },
         Hide {
             account_id: String,
@@ -391,6 +472,56 @@ mod imp {
         send_cmd(Cmd::Destroy { account_id })
     }
 
+    pub fn eval_value(account_id: String, script: String) -> Result<String, String> {
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        send_cmd(Cmd::Eval {
+            account_id,
+            script,
+            reply: tx,
+        })?;
+        rx.recv_timeout(Duration::from_secs(35))
+            .map_err(|_| "eval timed out".to_string())?
+    }
+
+    pub fn human_click(account_id: String, x: f64, y: f64) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        send_cmd(Cmd::Click {
+            account_id,
+            x,
+            y,
+            reply: tx,
+        })?;
+        rx.recv_timeout(Duration::from_secs(20))
+            .map_err(|_| "click timed out".to_string())?
+    }
+
+    pub fn paste_text(account_id: String, text: String) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        send_cmd(Cmd::Paste {
+            account_id,
+            text,
+            reply: tx,
+        })?;
+        rx.recv_timeout(Duration::from_secs(20))
+            .map_err(|_| "paste timed out".to_string())?
+    }
+
+    pub fn upload_files(
+        account_id: String,
+        files: Vec<String>,
+        selector: Option<String>,
+    ) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        send_cmd(Cmd::Upload {
+            account_id,
+            files,
+            selector,
+            reply: tx,
+        })?;
+        rx.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| "upload timed out".to_string())?
+    }
+
     pub fn owns_account(account_id: Option<&str>) -> bool {
         let opened = match OPEN_ACCOUNTS.lock() {
             Ok(guard) => guard,
@@ -441,6 +572,9 @@ mod imp {
         url: String,
         child: bool,
         bounds: (i32, i32, i32, i32),
+        /// Posisi mouse terakhir (piksel CSS viewport) untuk
+        /// lintasan klik menyerupai manual.
+        last_mouse: (f64, f64),
     }
 
     struct CleanState {
@@ -588,6 +722,68 @@ mod imp {
                 }
             }
             Cmd::Destroy { account_id } => destroy_account(state, &account_id),
+            Cmd::Eval {
+                account_id,
+                script,
+                reply,
+            } => {
+                let result = match state.accounts.get(&account_id) {
+                    Some(acc) => match unsafe { acc.controller.CoreWebView2() } {
+                        Ok(webview) => eval_script(&webview, &script),
+                        Err(error) => Err(error.to_string()),
+                    },
+                    None => Err("jendela bersih tidak ditemukan".to_string()),
+                };
+                let _ = reply.send(result);
+            }
+            Cmd::Click {
+                account_id,
+                x,
+                y,
+                reply,
+            } => {
+                let result = match state.accounts.get_mut(&account_id) {
+                    Some(acc) => match unsafe { acc.controller.CoreWebView2() } {
+                        Ok(webview) => {
+                            human_click_on(&webview, &mut acc.last_mouse, x, y)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    },
+                    None => Err("jendela bersih tidak ditemukan".to_string()),
+                };
+                let _ = reply.send(result);
+            }
+            Cmd::Paste {
+                account_id,
+                text,
+                reply,
+            } => {
+                let result = match state.accounts.get(&account_id) {
+                    Some(acc) => match unsafe { acc.controller.CoreWebView2() } {
+                        Ok(webview) => paste_on(&webview, &text),
+                        Err(error) => Err(error.to_string()),
+                    },
+                    None => Err("jendela bersih tidak ditemukan".to_string()),
+                };
+                let _ = reply.send(result);
+            }
+            Cmd::Upload {
+                account_id,
+                files,
+                selector,
+                reply,
+            } => {
+                let result = match state.accounts.get(&account_id) {
+                    Some(acc) => match unsafe { acc.controller.CoreWebView2() } {
+                        Ok(webview) => {
+                            upload_on(&webview, &files, selector.as_deref())
+                        }
+                        Err(error) => Err(error.to_string()),
+                    },
+                    None => Err("jendela bersih tidak ditemukan".to_string()),
+                };
+                let _ = reply.send(result);
+            }
         }
     }
 
@@ -767,6 +963,7 @@ mod imp {
                 url,
                 child: parent.is_some(),
                 bounds,
+                last_mouse: (0.0, 0.0),
             },
         );
         state.visible = Some(account_id);
@@ -1125,5 +1322,249 @@ mod imp {
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Menunggu balasan handler COM sambil tetap memompa pesan
+    /// thread ini — handler WebView2 tiba lewat antrean pesan
+    /// thread pembuat controller, jadi tanpa pompa balasannya
+    /// tidak akan pernah sampai.
+    fn pump_recv<T>(rx: &mpsc::Receiver<T>, timeout: Duration) -> Result<T, String> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match rx.try_recv() {
+                Ok(value) => return Ok(value),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("saluran balasan putus".to_string())
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err("operasi WebView2 timed out".to_string());
+                    }
+                    unsafe {
+                        let mut msg = MSG::default();
+                        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool()
+                        {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+
+    /// Satu panggilan CDP yang menunggu teks hasil JSON-nya.
+    fn cdp_call(
+        webview: &ICoreWebView2,
+        method: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+            move |error_code, result| {
+                let mapped = match error_code {
+                    Ok(()) => Ok(result),
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = tx.send(mapped);
+                Ok(())
+            },
+        ));
+        let method_wide = wide(method);
+        let params_wide = wide(params_json);
+        unsafe {
+            webview.CallDevToolsProtocolMethod(
+                PCWSTR::from_raw(method_wide.as_ptr()),
+                PCWSTR::from_raw(params_wide.as_ptr()),
+                &handler,
+            )
+        }
+        .map_err(|e| e.to_string())?;
+        pump_recv(&rx, Duration::from_secs(15))
+    }
+
+    /// ExecuteScript yang mengembalikan hasil skrip sebagai teks
+    /// JSON (nilai balik inilah yang tidak dimiliki eval wry).
+    fn eval_script(webview: &ICoreWebView2, script: &str) -> Result<String, String> {
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(
+            move |error_code, result| {
+                let mapped = match error_code {
+                    Ok(()) => Ok(result),
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = tx.send(mapped);
+                Ok(())
+            },
+        ));
+        let script_wide = wide(script);
+        unsafe {
+            webview.ExecuteScript(PCWSTR::from_raw(script_wide.as_ptr()), &handler)
+        }
+        .map_err(|e| e.to_string())?;
+        pump_recv(&rx, Duration::from_secs(25))
+    }
+
+    /// Benih acak sederhana dari jam (untuk variasi lintasan/jeda).
+    fn jitter() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Klik menyerupai manual: mouse menyusuri kurva bezier dari
+    /// posisi terakhir ke sasaran dengan langkah-langkah kecil
+    /// berkecepatan smoothstep dan jeda bervariasi, lalu menekan
+    /// dan melepas dengan jeda. Semua kejadian lewat CDP sehingga
+    /// isTrusted=true, sama seperti klik CDP jalur wry — bedanya di
+    /// sini ada lintasan gerak dan tempo tangan.
+    fn human_click_on(
+        webview: &ICoreWebView2,
+        last_mouse: &mut (f64, f64),
+        tx: f64,
+        ty: f64,
+    ) -> Result<(), String> {
+        let (sx, sy) = *last_mouse;
+        let dx = tx - sx;
+        let dy = ty - sy;
+        let dist = (dx * dx + dy * dy).sqrt();
+        let steps = ((dist / 26.0).ceil() as usize).clamp(4, 18);
+        let bend = (((jitter() % 200) as f64) / 100.0 - 1.0) * 0.14;
+        let cx = (sx + tx) / 2.0 - dy * bend;
+        let cy = (sy + ty) / 2.0 + dx * bend;
+        let send_mouse = |etype: &str, x: f64, y: f64, pressed: bool| {
+            let mut params = serde_json::json!({"type": etype, "x": x, "y": y});
+            if pressed {
+                params["button"] = serde_json::json!("left");
+                params["clickCount"] = serde_json::json!(1);
+            }
+            cdp_call(webview, "Input.dispatchMouseEvent", &params.to_string())
+                .map(|_| ())
+        };
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let e = t * t * (3.0 - 2.0 * t);
+            let px =
+                (1.0 - e) * (1.0 - e) * sx + 2.0 * (1.0 - e) * e * cx + e * e * tx;
+            let py =
+                (1.0 - e) * (1.0 - e) * sy + 2.0 * (1.0 - e) * e * cy + e * e * ty;
+            send_mouse("mouseMoved", px, py, false)?;
+            std::thread::sleep(Duration::from_millis(7 + jitter() % 9));
+        }
+        send_mouse("mouseMoved", tx, ty, false)?;
+        std::thread::sleep(Duration::from_millis(35 + jitter() % 55));
+        send_mouse("mousePressed", tx, ty, true)?;
+        std::thread::sleep(Duration::from_millis(45 + jitter() % 65));
+        send_mouse("mouseReleased", tx, ty, true)?;
+        *last_mouse = (tx, ty);
+        Ok(())
+    }
+
+    /// Pasang teks ke clipboard Windows (CF_UNICODETEXT = 13).
+    fn set_clipboard_text(text: &str) -> Result<(), String> {
+        unsafe {
+            let mut opened = false;
+            for _ in 0..5 {
+                if OpenClipboard(None).is_ok() {
+                    opened = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if !opened {
+                return Err("clipboard sedang dipakai aplikasi lain".to_string());
+            }
+            let result = (|| -> Result<(), String> {
+                EmptyClipboard().map_err(|e| e.to_string())?;
+                let units: Vec<u16> = text
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let hglobal =
+                    GlobalAlloc(GMEM_MOVEABLE, units.len() * 2).map_err(|e| {
+                        e.to_string()
+                    })?;
+                let ptr = GlobalLock(hglobal) as *mut u16;
+                if ptr.is_null() {
+                    let _ = GlobalFree(hglobal);
+                    return Err("GlobalLock clipboard gagal".to_string());
+                }
+                std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+                let _ = GlobalUnlock(hglobal);
+                // Sesudah SetClipboardData sukses, kepemilikan memori
+                // pindah ke sistem — jangan dibebaskan.
+                SetClipboardData(13, Some(HANDLE(hglobal.0)))
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            let _ = CloseClipboard();
+            result
+        }
+    }
+
+    /// Tempel menyerupai manual: clipboard diisi lalu Ctrl+V
+    /// dikirim sebagai kejadian tombol CDP — halaman menerima
+    /// kejadian paste asli dengan isi clipboard itu.
+    fn paste_on(webview: &ICoreWebView2, text: &str) -> Result<(), String> {
+        set_clipboard_text(text)?;
+        let key = |etype: &str, key: &str, code: &str, vk: i64, modifiers: i64| {
+            let params = serde_json::json!({
+                "type": etype,
+                "key": key,
+                "code": code,
+                "windowsVirtualKeyCode": vk,
+                "modifiers": modifiers,
+            });
+            cdp_call(webview, "Input.dispatchKeyEvent", &params.to_string())
+                .map(|_| ())
+        };
+        key("keyDown", "Control", "ControlLeft", 17, 2)?;
+        key("keyDown", "v", "KeyV", 86, 2)?;
+        std::thread::sleep(Duration::from_millis(25 + jitter() % 30));
+        key("keyUp", "v", "KeyV", 86, 2)?;
+        key("keyUp", "Control", "ControlLeft", 17, 0)?;
+        Ok(())
+    }
+
+    /// Unggah: pasang berkas ke input[type=file] lewat CDP DOM.
+    /// Berkas harus sudah ada di PC (jalur lokal pada body API).
+    fn upload_on(
+        webview: &ICoreWebView2,
+        files: &[String],
+        selector: Option<&str>,
+    ) -> Result<(), String> {
+        for file in files {
+            if !std::path::Path::new(file).is_file() {
+                return Err(format!("file tidak ditemukan di PC: {file}"));
+            }
+        }
+        let _ = cdp_call(webview, "DOM.enable", "{}");
+        let doc = cdp_call(webview, "DOM.getDocument", "{\"depth\":1,\"pierce\":true}")?;
+        let doc_json: serde_json::Value =
+            serde_json::from_str(&doc).map_err(|e| e.to_string())?;
+        let root_id = doc_json
+            .get("root")
+            .and_then(|root| root.get("nodeId"))
+            .and_then(|node| node.as_i64())
+            .ok_or_else(|| "DOM root tidak ditemukan".to_string())?;
+        let selector = selector.unwrap_or("input[type=file]");
+        let query_params = serde_json::json!({"nodeId": root_id, "selector": selector});
+        let found = cdp_call(webview, "DOM.querySelector", &query_params.to_string())?;
+        let found_json: serde_json::Value =
+            serde_json::from_str(&found).map_err(|e| e.to_string())?;
+        let node_id = found_json
+            .get("nodeId")
+            .and_then(|node| node.as_i64())
+            .unwrap_or(0);
+        if node_id == 0 {
+            return Err(format!(
+                "elemen file tidak ditemukan untuk selector: {selector}"
+            ));
+        }
+        let set_params = serde_json::json!({"nodeId": node_id, "files": files});
+        cdp_call(webview, "DOM.setFileInputFiles", &set_params.to_string())?;
+        Ok(())
     }
 }
