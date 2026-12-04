@@ -258,7 +258,7 @@ mod imp {
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::Memory::{
-        GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -1465,7 +1465,7 @@ mod imp {
             )
         }
         .map_err(|e| e.to_string())?;
-        pump_recv(&rx, Duration::from_secs(15))
+        pump_recv(&rx, Duration::from_secs(15)).and_then(|inner| inner)
     }
 
     /// ExecuteScript yang mengembalikan hasil skrip sebagai teks
@@ -1487,7 +1487,7 @@ mod imp {
             webview.ExecuteScript(PCWSTR::from_raw(script_wide.as_ptr()), &handler)
         }
         .map_err(|e| e.to_string())?;
-        pump_recv(&rx, Duration::from_secs(25))
+        pump_recv(&rx, Duration::from_secs(25)).and_then(|inner| inner)
     }
 
     /// Benih acak sederhana dari jam (untuk variasi lintasan/jeda).
@@ -1572,7 +1572,10 @@ mod imp {
                     })?;
                 let ptr = GlobalLock(hglobal) as *mut u16;
                 if ptr.is_null() {
-                    let _ = GlobalFree(hglobal);
+                    // GlobalLock gagal pada alokasi yang baru dibuat —
+                    // praktis tidak pernah terjadi; alokasi kecil ini
+                    // dibiarkan saja (windows 0.61 tidak lagi menyediakan
+                    // GlobalFree di Win32::System::Memory).
                     return Err("GlobalLock clipboard gagal".to_string());
                 }
                 std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
