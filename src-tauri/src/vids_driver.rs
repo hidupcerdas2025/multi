@@ -184,6 +184,10 @@ pub fn run(app: &AppHandle, job: &mut Job) -> Result<(), String> {
         log: Vec::new(),
     };
     let result = run_steps(app, job, &settings, &mut ctx);
+    // Zoom selalu dipulihkan ke 100%, berhasil maupun gagal.
+    if clean_webview::set_zoom(job.account_id.clone(), 1.0).is_ok() {
+        ctx.log("zoom dipulihkan ke 100%");
+    }
     if let Err(code) = &result {
         ctx.log(&format!("GAGAL: {code}"));
     } else {
@@ -191,6 +195,41 @@ pub fn run(app: &AppHandle, job: &mut Job) -> Result<(), String> {
     }
     flush_log(app, job, &ctx);
     result
+}
+
+/// Kecilkan isi halaman (zoom out) bila viewport terlalu
+/// sempit untuk editor Vids — meniru Ctrl+- manual: periksa
+/// lebar viewport lebih dulu, turunkan zoom bertahap sampai
+/// lebar efektif >= 1100px atau zoom mencapai 50%. Di lebar
+/// 576px (aplikasi setengah layar) panel Buat menutupi
+/// panggung dan tombol "Ukuran video" tidak tampil — zoom
+/// 50-60% membuat semuanya terlihat tanpa mengubah ukuran
+/// jendela aplikasi. Zoom dipulihkan di run(). Khusus Vids
+/// (keputusan user 2026-12-04) — jangan dipakai untuk Flow.
+fn fit_zoom(ctx: &mut Ctx) {
+    let read_width = |ctx: &mut Ctx| -> f64 {
+        ctx.eval("(()=>JSON.stringify({ok:true,w:window.innerWidth}))()")
+            .ok()
+            .and_then(|v| v.get("w").and_then(|w| w.as_f64()))
+            .unwrap_or(0.0)
+    };
+    let mut w = read_width(ctx);
+    if w <= 0.0 || w >= 1100.0 {
+        return;
+    }
+    let mut zoom = 1.0f64;
+    while w < 1100.0 && zoom > 0.5 {
+        zoom = (zoom - 0.1).max(0.5);
+        if clean_webview::set_zoom(ctx.account_id.clone(), zoom).is_err() {
+            return;
+        }
+        sleep(1);
+        w = read_width(ctx);
+    }
+    ctx.log(&format!(
+        "viewport sempit ({w:.0}px efektif) — zoom diturunkan ke {:.0}%",
+        zoom * 100.0
+    ));
 }
 
 fn run_steps(
@@ -227,6 +266,7 @@ fn run_steps(
 
     set_stage(app, job, "vids_opening");
     open_account(app, job, ctx)?;
+    fit_zoom(ctx);
 
     set_stage(app, job, "vids_new_project");
     new_project(ctx)?;

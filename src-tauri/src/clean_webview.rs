@@ -201,6 +201,22 @@ pub fn human_right_click(_account_id: String, _x: f64, _y: f64) -> Result<(), St
     Err("Jendela bersih hanya tersedia di Windows".to_string())
 }
 
+/// Atur zoom halaman WebView2 (1.0 = 100%) — mekanisme bawaan
+/// yang sama dengan Ctrl+- manual, bukan suntikan ke halaman.
+/// Dipakai driver Vids untuk mengecilkan isi halaman di
+/// jendela aplikasi yang sempit; selalu dipulihkan ke 1.0
+/// sesudah job. Keputusan user 2026-12-04: KHUSUS Vids,
+/// jangan dipakai untuk Flow.
+#[cfg(windows)]
+pub fn set_zoom(account_id: String, zoom: f64) -> Result<(), String> {
+    imp::set_zoom(account_id, zoom)
+}
+
+#[cfg(not(windows))]
+pub fn set_zoom(_account_id: String, _zoom: f64) -> Result<(), String> {
+    Err("Jendela bersih hanya tersedia di Windows".to_string())
+}
+
 /// Tempel menyerupai manual (Tahap 3): teks dipasang ke clipboard
 /// Windows lalu Ctrl+V dikirim sebagai kejadian tombol CDP,
 /// sehingga halaman menerima kejadian paste asli berisi teks itu.
@@ -320,6 +336,11 @@ mod imp {
             account_id: String,
             x: f64,
             y: f64,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        SetZoom {
+            account_id: String,
+            zoom: f64,
             reply: mpsc::Sender<Result<(), String>>,
         },
         Paste {
@@ -524,6 +545,17 @@ mod imp {
         })?;
         rx.recv_timeout(Duration::from_secs(20))
             .map_err(|_| "right click timed out".to_string())?
+    }
+
+    pub fn set_zoom(account_id: String, zoom: f64) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        send_cmd(Cmd::SetZoom {
+            account_id,
+            zoom,
+            reply: tx,
+        })?;
+        rx.recv_timeout(Duration::from_secs(20))
+            .map_err(|_| "set zoom timed out".to_string())?
     }
 
     pub fn paste_text(account_id: String, text: String) -> Result<(), String> {
@@ -801,6 +833,18 @@ mod imp {
                         ),
                         Err(error) => Err(error.to_string()),
                     },
+                    None => Err("jendela bersih tidak ditemukan".to_string()),
+                };
+                let _ = reply.send(result);
+            }
+            Cmd::SetZoom {
+                account_id,
+                zoom,
+                reply,
+            } => {
+                let result = match state.accounts.get(&account_id) {
+                    Some(acc) => unsafe { acc.controller.put_ZoomFactor(zoom) }
+                        .map_err(|error| error.to_string()),
                     None => Err("jendela bersih tidak ditemukan".to_string()),
                 };
                 let _ = reply.send(result);
