@@ -35,4 +35,4 @@ tauri-plugin-dialog = "2"
 webview2-com = "0.38"
 windows-core = "0.61"
 # Untuk jendela WebView2 bersih (clean_webview.rs): API Win32 mentah.
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
