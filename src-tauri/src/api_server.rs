@@ -15,14 +15,16 @@
 //   POST /accounts/{id}/open   -> wajib token + lisensi aktif
 //   POST /accounts/{id}/eval   -> wajib token + lisensi aktif (Tahap 2)
 //   POST /accounts/{id}/click  -> wajib token + lisensi aktif (klik terpercaya via CDP)
-//   POST /accounts/{id}/paste  -> wajib token + lisensi aktif (Tahap 3, akun bersih:
-//                                 clipboard Windows + Ctrl+V CDP; menyerupai tempel manual)
-//   POST /accounts/{id}/upload -> wajib token + lisensi aktif (Tahap 3, akun bersih:
-//                                 pasang berkas ke input[type=file] via CDP DOM)
+//   POST /accounts/{id}/paste  -> wajib token + lisensi aktif (clipboard Windows
+//                                 + Ctrl+V CDP; menyerupai tempel manual, kedua mesin)
+//   POST /accounts/{id}/upload -> wajib token + lisensi aktif (pasang berkas ke
+//                                 input[type=file] via CDP DOM, kedua mesin)
 //   Akun mesin bersih (engine "clean") diarahkan ke jendela WebView2
-//   bersih untuk open/eval/click; eval pada akun bersih MEMULANGKAN
-//   nilai balik skrip pada field "result", dan kliknya menyerupai
-//   manual (lintasan mouse + jeda).
+//   bersih untuk open/eval/click; eval MEMULANGKAN nilai balik skrip
+//   pada field "result" di kedua mesin (bersih via ExecuteScript,
+//   wry via CDP Runtime.evaluate — modul wry_cdp, Tahap A Flow
+//   Driver 2026-12-04), dan kliknya menyerupai manual (lintasan
+//   mouse + jeda) di kedua mesin.
 //   POST /jobs                 -> wajib token + lisensi aktif (Tahap 3)
 //   GET  /jobs                 -> wajib token (Tahap 3)
 //   GET  /jobs/{id}            -> wajib token (Tahap 3)
@@ -412,11 +414,22 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
                 Err(error) => error_response(500, &error),
             };
         }
-        return match eval_on_main_thread(app, account_id.clone(), script) {
-            Ok(()) => json_response(
-                200,
-                serde_json::json!({ "status": "evaluated", "account_id": account_id }),
-            ),
+        // Akun wry: eval bernilai balik lewat CDP (wry_cdp,
+        // Runtime.evaluate) — field "result" sama seperti akun
+        // bersih. (Sebelumnya eval Tauri tanpa nilai balik.)
+        return match crate::wry_cdp::eval_value(app, account_id.clone(), script) {
+            Ok(raw) => {
+                let result: serde_json::Value = serde_json::from_str(&raw)
+                    .unwrap_or(serde_json::Value::String(raw));
+                json_response(
+                    200,
+                    serde_json::json!({
+                        "status": "evaluated",
+                        "account_id": account_id,
+                        "result": result
+                    }),
+                )
+            }
             Err(error) => error_response(500, &error),
         };
     }
@@ -461,18 +474,34 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
                 Err(error) => error_response(500, &error),
             };
         }
-        return match click_on_main_thread(app, account_id.clone(), x, y) {
+        // Akun wry: klik berlintasan manusiawi lewat wry_cdp
+        // (Tahap A Flow Driver, 2026-12-04). Cadangan: klik titik
+        // terpercaya lama bila jalur baru gagal, supaya job skrip
+        // yang memanggil endpoint ini untuk tombol generate tidak
+        // ikut tumbang.
+        let human = crate::wry_cdp::human_click(app, account_id.clone(), x, y);
+        return match human {
             Ok(()) => json_response(
                 200,
                 serde_json::json!({ "status": "clicked", "account_id": account_id }),
             ),
-            Err(error) => error_response(500, &error),
+            Err(error) => {
+                eprintln!("[akariumulti-api] human_click wry gagal ({error}); cadangan trusted_click");
+                match click_on_main_thread(app, account_id.clone(), x, y) {
+                    Ok(()) => json_response(
+                        200,
+                        serde_json::json!({ "status": "clicked", "account_id": account_id }),
+                    ),
+                    Err(error) => error_response(500, &error),
+                }
+            }
         };
     }
 
-    // Tempel menyerupai manual (Tahap 3) — hanya akun mesin
-    // bersih: teks dipasang ke clipboard Windows lalu Ctrl+V
-    // dikirim sebagai kejadian tombol CDP ke halaman akun itu.
+    // Tempel menyerupai manual — teks dipasang ke clipboard
+    // Windows lalu Ctrl+V dikirim sebagai kejadian tombol CDP ke
+    // halaman akun itu. Akun bersih lewat clean_webview; akun wry
+    // lewat wry_cdp (Tahap A Flow Driver, 2026-12-04).
     if method == tiny_http::Method::Post
         && path.starts_with("/accounts/")
         && path.ends_with("/paste")
@@ -498,10 +527,16 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             Some(text) if !text.is_empty() => text.to_string(),
             _ => return error_response(400, "text_required"),
         };
-        if clean_route(app, &account_id).is_none() {
-            return error_response(400, "paste_unsupported_engine");
+        if clean_route(app, &account_id).is_some() {
+            return match clean_webview::paste_text(account_id.clone(), text) {
+                Ok(()) => json_response(
+                    200,
+                    serde_json::json!({ "status": "pasted", "account_id": account_id }),
+                ),
+                Err(error) => error_response(500, &error),
+            };
         }
-        return match clean_webview::paste_text(account_id.clone(), text) {
+        return match crate::wry_cdp::paste_text(app, account_id.clone(), text) {
             Ok(()) => json_response(
                 200,
                 serde_json::json!({ "status": "pasted", "account_id": account_id }),
@@ -510,9 +545,11 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         };
     }
 
-    // Unggah berkas ke input[type=file] halaman (Tahap 3) — hanya
-    // akun mesin bersih. Body: {"files": ["D:\\path\\file.png"],
-    // "selector": "input[type=file]" (opsional)}.
+    // Unggah berkas ke input[type=file] halaman. Body:
+    // {"files": ["D:\\path\\file.png"], "selector":
+    // "input[type=file]" (opsional)}. Akun bersih lewat
+    // clean_webview; akun wry lewat wry_cdp (Tahap A Flow Driver,
+    // 2026-12-04).
     if method == tiny_http::Method::Post
         && path.starts_with("/accounts/")
         && path.ends_with("/upload")
@@ -548,11 +585,21 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             .get("selector")
             .and_then(|value| value.as_str())
             .map(|text| text.to_string());
-        if clean_route(app, &account_id).is_none() {
-            return error_response(400, "upload_unsupported_engine");
-        }
         let count = files.len();
-        return match clean_webview::upload_files(account_id.clone(), files, selector) {
+        if clean_route(app, &account_id).is_some() {
+            return match clean_webview::upload_files(account_id.clone(), files, selector) {
+                Ok(()) => json_response(
+                    200,
+                    serde_json::json!({
+                        "status": "uploaded",
+                        "account_id": account_id,
+                        "count": count
+                    }),
+                ),
+                Err(error) => error_response(500, &error),
+            };
+        }
+        return match crate::wry_cdp::upload_files(app, account_id.clone(), files, selector) {
             Ok(()) => json_response(
                 200,
                 serde_json::json!({

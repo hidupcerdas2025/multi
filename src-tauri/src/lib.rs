@@ -6,6 +6,7 @@ mod service_store;
 mod license_store;
 mod webview_manager;
 mod clean_webview;
+mod wry_cdp;
 mod api_server;
 mod jobs;
 mod vids_driver;
