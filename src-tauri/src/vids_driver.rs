@@ -136,12 +136,19 @@ impl Ctx {
 }
 
 /// Ambil titik tengah {x, y} dari hasil eval pencari elemen.
+/// Pusat elemen yang benar-benar terlihat selalu x>0 dan y>0;
+/// titik (0,0) berarti elemen tersembunyi (rect 0x0) — tolak
+/// sebagai pengaman untuk semua pencari (kasus menu Download
+/// run 4).
 fn point(value: &serde_json::Value) -> Option<(f64, f64)> {
     if value.get("found").and_then(|v| v.as_bool()) == Some(false) {
         return None;
     }
     let x = value.get("x")?.as_f64()?;
     let y = value.get("y")?.as_f64()?;
+    if x <= 0.0 || y <= 0.0 {
+        return None;
+    }
     Some((x, y))
 }
 
@@ -959,26 +966,24 @@ fn export_mp4(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
     let (fx, fy) = point(&file_btn).ok_or_else(|| "vids_export_failed".to_string())?;
     ctx.click(fx, fy, "menu File", "vids_export_failed")?;
     sleep(1);
+    // Pencari menu WAJIB menyaring rect nyata (width>0):
+    // item menu juga ada di DOM saat menu tertutup dengan
+    // rect 0x0 di (0,0) — tanpa saringan, klik mendarat di
+    // (0,0) dan ekspor gagal (terbukti run 4, log 2026-12-04:
+    // "klik menu Download di (0,0)"). Versi tersaring ini yang
+    // terbukti di ekspor manual sesi yang sama.
     let dl = ctx
         .eval(
-            r#"(()=>{const items=[...document.querySelectorAll('[role=menuitem]')];const el=items.find(e=>(e.textContent||'').trim().startsWith('Download'));if(!el)return JSON.stringify({found:false});const r=el.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
+            r#"(()=>{const items=[...document.querySelectorAll('[role=menuitem]')];const el=items.find(e=>(e.textContent||'').trim().startsWith('Download')&&e.getBoundingClientRect().width>0);if(!el)return JSON.stringify({found:false});const r=el.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
         )
         .unwrap_or(serde_json::Value::Null);
     let (dx, dy) = point(&dl).ok_or_else(|| "vids_export_failed".to_string())?;
     ctx.click(dx, dy, "menu Download", "vids_export_failed")?;
     sleep(1);
-    let mp4 = ctx
-        .eval(&find_button_script("", "Video MP4 (.mp4)"))
-        .unwrap_or(serde_json::Value::Null);
-    // menuitem bukan <button>: cari ulang khusus menuitem bila gagal.
-    let mp4 = if point(&mp4).is_some() {
-        mp4
-    } else {
-        ctx.eval(
-            r#"(()=>{const items=[...document.querySelectorAll('[role=menuitem]')];const el=items.find(e=>(e.textContent||'').trim()==='Video MP4 (.mp4)');if(!el)return JSON.stringify({found:false});const r=el.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
-        )
-        .unwrap_or(serde_json::Value::Null)
-    };
+    let mp4 = ctx.eval(
+        r#"(()=>{const items=[...document.querySelectorAll('[role=menuitem]')];const el=items.find(e=>(e.textContent||'').includes('Video MP4')&&e.getBoundingClientRect().width>0);if(!el)return JSON.stringify({found:false});const r=el.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
+    )
+    .unwrap_or(serde_json::Value::Null);
     let (mx, my) = point(&mp4).ok_or_else(|| "vids_export_failed".to_string())?;
     ctx.click(mx, my, "Video MP4 (.mp4)", "vids_export_failed")?;
     ctx.log("ekspor MP4 diminta, menunggu berkas di folder hasil");
