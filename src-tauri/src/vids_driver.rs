@@ -773,11 +773,21 @@ fn start_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
     }
     ctx.click(x, y, "tombol Buat (generate)", "vids_generation_failed")?;
     // Progres harus terlihat (progressbar / teks wujudkan visi).
-    let started = ctx.wait_for(
-        "(()=>{const bars=document.querySelectorAll('[role=progressbar]').length;const t=document.body.innerText||'';return JSON.stringify({ok:bars>0||t.includes('Wujudkan visi')});})()",
-        20,
-        2,
-    );
+    let progress_script = "(()=>{const bars=document.querySelectorAll('[role=progressbar]').length;const t=document.body.innerText||'';return JSON.stringify({ok:bars>0||t.includes('Wujudkan visi')});})()";
+    let mut started = ctx.wait_for(progress_script, 8, 1);
+    if !started {
+        // Klik pertama kadang tertelan (pola terlihat berulang di
+        // sesi manual 2026-12-04: slider, radio, dan Buat sendiri
+        // masing-masing pernah butuh klik kedua) — cari tombolnya
+        // lagi dan klik sekali lagi sebelum menyerah.
+        ctx.log("progres belum tampak — klik Buat sekali lagi");
+        if let Ok(btn2) = ctx.eval(finder) {
+            if let Some((x2, y2)) = point(&btn2) {
+                let _ = ctx.click(x2, y2, "tombol Buat (generate, ulang)", "vids_generation_failed");
+            }
+        }
+        started = ctx.wait_for(progress_script, 20, 2);
+    }
     if !started {
         return Err("vids_generation_failed".to_string());
     }
