@@ -184,9 +184,11 @@ pub fn run(app: &AppHandle, job: &mut Job) -> Result<(), String> {
         log: Vec::new(),
     };
     let result = run_steps(app, job, &settings, &mut ctx);
-    // Zoom selalu dipulihkan ke 100%, berhasil maupun gagal.
-    if clean_webview::set_zoom(job.account_id.clone(), 1.0).is_ok() {
-        ctx.log("zoom dipulihkan ke 100%");
+    // Zoom selalu dipulihkan ke setelan user (page_zoom),
+    // berhasil maupun gagal — bukan ke 100%.
+    let base_zoom = settings.page_zoom.clamp(0.5, 1.5);
+    if clean_webview::set_zoom(job.account_id.clone(), base_zoom).is_ok() {
+        ctx.log("zoom dipulihkan ke setelan user");
     }
     if let Err(code) = &result {
         ctx.log(&format!("GAGAL: {code}"));
@@ -206,7 +208,7 @@ pub fn run(app: &AppHandle, job: &mut Job) -> Result<(), String> {
 /// 50-60% membuat semuanya terlihat tanpa mengubah ukuran
 /// jendela aplikasi. Zoom dipulihkan di run(). Khusus Vids
 /// (keputusan user 2026-12-04) — jangan dipakai untuk Flow.
-fn fit_zoom(ctx: &mut Ctx) {
+fn fit_zoom(ctx: &mut Ctx, base_zoom: f64) {
     let read_width = |ctx: &mut Ctx| -> f64 {
         ctx.eval("(()=>JSON.stringify({ok:true,w:window.innerWidth}))()")
             .ok()
@@ -217,7 +219,7 @@ fn fit_zoom(ctx: &mut Ctx) {
     if w <= 0.0 || w >= 1100.0 {
         return;
     }
-    let mut zoom = 1.0f64;
+    let mut zoom = base_zoom;
     while w < 1100.0 && zoom > 0.5 {
         zoom = (zoom - 0.1).max(0.5);
         if clean_webview::set_zoom(ctx.account_id.clone(), zoom).is_err() {
@@ -266,7 +268,7 @@ fn run_steps(
 
     set_stage(app, job, "vids_opening");
     open_account(app, job, ctx)?;
-    fit_zoom(ctx);
+    fit_zoom(ctx, settings.page_zoom.clamp(0.5, 1.5));
 
     set_stage(app, job, "vids_new_project");
     new_project(ctx)?;

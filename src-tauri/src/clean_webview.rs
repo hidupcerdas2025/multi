@@ -309,6 +309,7 @@ mod imp {
             y: i32,
             w: i32,
             h: i32,
+            zoom: f64,
         },
         SetBounds {
             account_id: String,
@@ -424,6 +425,9 @@ mod imp {
     ) -> Result<(), String> {
         let profile = profile_path(app, &account_id)?;
         let downloads = crate::automation_store::downloads_dir(app);
+        let zoom = crate::automation_store::load_settings(app)
+            .page_zoom
+            .clamp(0.5, 1.5);
         {
             let mut opened = OPEN_ACCOUNTS
                 .lock()
@@ -446,6 +450,7 @@ mod imp {
             y: phys(y, scale),
             w: phys(width, scale).max(50),
             h: phys(height, scale).max(50),
+            zoom,
         })
     }
 
@@ -731,7 +736,8 @@ mod imp {
                 y,
                 w,
                 h,
-            } => exec_open(state, account_id, url, profile, downloads, (x, y, w, h)),
+                zoom,
+            } => exec_open(state, account_id, url, profile, downloads, (x, y, w, h), zoom),
             Cmd::SetBounds {
                 account_id,
                 x,
@@ -890,6 +896,7 @@ mod imp {
         profile: PathBuf,
         downloads: PathBuf,
         bounds: (i32, i32, i32, i32),
+        zoom: f64,
     ) {
         touch(state, &account_id);
         clean_log(
@@ -925,6 +932,7 @@ mod imp {
                 let _ = acc.controller.MoveFocus(
                     COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
                 );
+                let _ = acc.controller.put_ZoomFactor(zoom);
                 if url_changed {
                     if let Ok(core) = acc.controller.CoreWebView2() {
                         let wide: Vec<u16> =
@@ -1062,6 +1070,11 @@ mod imp {
                 last_mouse: (0.0, 0.0),
             },
         );
+        if let Some(acc) = state.accounts.get(&account_id) {
+            unsafe {
+                let _ = acc.controller.put_ZoomFactor(zoom);
+            }
+        }
         state.visible = Some(account_id);
     }
 

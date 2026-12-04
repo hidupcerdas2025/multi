@@ -69,6 +69,14 @@ pub struct AutomationSettings {
     /// deteksi pesan batas Vids tetap berjaga di luar angka ini.
     #[serde(default = "default_daily_cap")]
     pub vids_daily_cap: u32,
+    /// Zoom halaman akun (preferensi tampilan user, 0.5-1.5;
+    /// bawaan 1.0 = 100%): diterapkan ke semua WebView akun
+    /// (Flow lewat set_zoom Tauri, akun bersih lewat ZoomFactor
+    /// WebView2) setiap akun dibuka. Driver Vids boleh
+    /// menurunkan sementara selama job, lalu memulihkan ke
+    /// nilai ini — bukan ke 100%.
+    #[serde(default = "default_page_zoom")]
+    pub page_zoom: f64,
     // Tempo & batas aman (mitigasi blokir "aktivitas tidak biasa").
     #[serde(default = "default_gap_min")]
     pub gap_min_secs: u64,
@@ -143,6 +151,10 @@ fn default_daily_cap() -> u32 {
     10
 }
 
+fn default_page_zoom() -> f64 {
+    1.0
+}
+
 impl Default for AutomationSettings {
     fn default() -> Self {
         Self {
@@ -162,6 +174,7 @@ impl Default for AutomationSettings {
             vids_ratio: default_vids_ratio(),
             vids_resolution: default_vids_resolution(),
             vids_daily_cap: default_daily_cap(),
+            page_zoom: default_page_zoom(),
             gap_min_secs: default_gap_min(),
             gap_max_secs: default_gap_max(),
             daily_cap: default_daily_cap(),

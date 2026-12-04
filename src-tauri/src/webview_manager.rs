@@ -104,6 +104,9 @@ pub fn open<R: Runtime>(
         .get_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
 
+    let page_zoom = crate::automation_store::load_settings(app)
+        .page_zoom
+        .clamp(0.5, 1.5);
     let requested_label = webview_label(&account_id);
     let active_account = state
         .active_account_id
@@ -126,6 +129,7 @@ pub fn open<R: Runtime>(
             .set_size(tauri::LogicalSize::new(width, height))
             .map_err(|e| e.to_string())?;
         webview.show().map_err(|e| e.to_string())?;
+        let _ = webview.set_zoom(page_zoom);
         *state
             .active_account_id
             .lock()
@@ -188,13 +192,14 @@ pub fn open<R: Runtime>(
         .on_navigation(|url| url.scheme() == "https")
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
 
-    window
+    let webview = window
         .add_child(
             builder,
             tauri::LogicalPosition::new(x, y),
             tauri::LogicalSize::new(width, height),
         )
         .map_err(|e| e.to_string())?;
+    let _ = webview.set_zoom(page_zoom);
 
     *state
         .active_account_id

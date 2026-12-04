@@ -1602,6 +1602,7 @@ interface AutomationSettings {
   gap_min_secs: number
   gap_max_secs: number
   daily_cap: number
+  page_zoom: number
   wait_for_completion: boolean
   auto_download: boolean
   save_job_log: boolean
@@ -2277,6 +2278,18 @@ function AutomationPage() {
           <input type="number" min={0} value={settings.gap_max_secs} onChange={(e) => upd({ gap_max_secs: num(e.target.value, 480) })} style={AUTO_INPUT_STYLE} />
           <label style={AUTO_LABEL_STYLE}>Maks job per akun per hari</label>
           <input type="number" min={1} value={settings.daily_cap} onChange={(e) => upd({ daily_cap: num(e.target.value, 10) })} style={AUTO_INPUT_STYLE} />
+          <label style={AUTO_LABEL_STYLE}>Zoom halaman akun</label>
+          <select value={Math.round((settings.page_zoom ?? 1) * 100)} onChange={(e) => upd({ page_zoom: num(e.target.value, 100) / 100 })} style={AUTO_INPUT_STYLE}>
+            {[50, 60, 70, 80, 90, 100, 110, 125, 150].map((z) => (
+              <option key={z} value={z}>{z}%</option>
+            ))}
+          </select>
+          <p style={{ marginTop: "6px" }}>
+            Preferensi tampilanmu untuk semua halaman akun (Flow dan Vids) —
+            berguna bila aplikasi sering dipakai setengah layar. Berlaku
+            untuk akun yang dibuka sesudahnya. Driver Vids dapat menurunkan
+            zoom sementara selama job, lalu memulihkannya ke angka ini.
+          </p>
           <label style={{ display: "flex", gap: "10px", alignItems: "center", marginTop: "14px" }}>
             <input
               type="checkbox"
