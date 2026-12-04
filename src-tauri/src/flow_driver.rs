@@ -986,6 +986,43 @@ fn upload_one(ctx: &mut Ctx, name: &str, path: &str) -> Result<String, String> {
     }
 }
 
+/// Pastikan picker bahan terbuka, dengan klik terverifikasi
+/// pada tombol tambah bahan. Klik tunggal bisa tertelan
+/// transisi panel (terbukti pada uji driver pertama 2026-12-04
+/// 22:23: picker tidak terbuka sama sekali dan langkah upload
+/// gagal membaca tombol Upload media; klik ulang via API
+/// sesudahnya membuka picker dengan normal) — jadi pembukaan
+/// diverifikasi dari bukti picker (kolom Telusuri aset /
+/// tombol Upload media / opsi) dan klik diulang sampai 3x.
+fn ensure_picker_open(ctx: &mut Ctx) -> Result<(), String> {
+    let picker_evidence = "(()=>JSON.stringify(!!(document.querySelector('input[aria-label=\"Telusuri aset\"]')||document.querySelectorAll('[role=\"option\"]').length>0||[...document.querySelectorAll('button')].some(e=>(e.textContent||'').includes('Upload media')))))()";
+    let already = ctx
+        .eval(picker_evidence)
+        .map(|v| v.as_bool() == Some(true))
+        .unwrap_or(false);
+    if already {
+        return Ok(());
+    }
+    for attempt in 1..=3 {
+        let add = ctx
+            .eval(&script(
+                "(()=>{const b=byAria('Tambahkan bahan');const p=pt(b);return p?{found:true,...p}:{found:false};})()",
+            ))
+            .map_err(|e| format!("flow_upload_failed: {e}"))?;
+        ctx.click_pt(&add, "Tambahkan bahan", "flow_upload_failed")?;
+        if ctx.wait_for(picker_evidence, 8, 400) {
+            return Ok(());
+        }
+        ctx.log(&format!(
+            "picker belum terbuka sesudah klik ke-{attempt} - klik ulang"
+        ));
+    }
+    Err(
+        "flow_upload_failed: picker tidak terbuka sesudah 3x klik Tambahkan bahan"
+            .to_string(),
+    )
+}
+
 /// Tempel semua bahan job ke komposer, satu berkas per siklus,
 /// dengan verifikasi jumlah + identitas chip per berkas.
 fn attach_files(ctx: &mut Ctx, files: &[(String, String)]) -> Result<(), String> {
@@ -1021,46 +1058,18 @@ fn attach_files(ctx: &mut Ctx, files: &[(String, String)]) -> Result<(), String>
         );
     }
 
-    // Buka picker lewat tombol tambah bahan. Klik tunggal bisa
-    // tertelan transisi panel (terbukti pada uji driver pertama
-    // 2026-12-04 22:23: picker tidak terbuka sama sekali dan
-    // langkah upload gagal membaca tombol Upload media; klik
-    // ulang via API sesudahnya membuka picker dengan normal) —
-    // jadi pembukaan diverifikasi dari bukti picker (kolom
-    // Telusuri aset / tombol Upload media / opsi) dan klik
-    // diulang sampai 3x.
-    let picker_evidence = "(()=>JSON.stringify(!!(document.querySelector('input[aria-label=\"Telusuri aset\"]')||document.querySelectorAll('[role=\"option\"]').length>0||[...document.querySelectorAll('button')].some(e=>(e.textContent||'').includes('Upload media')))))()";
-    let mut picker_open = ctx
-        .eval(picker_evidence)
-        .map(|v| v.as_bool() == Some(true))
-        .unwrap_or(false);
-    if !picker_open {
-        for attempt in 1..=3 {
-            let add = ctx
-                .eval(&script(
-                    "(()=>{const b=byAria('Tambahkan bahan');const p=pt(b);return p?{found:true,...p}:{found:false};})()",
-                ))
-                .map_err(|e| format!("flow_upload_failed: {e}"))?;
-            ctx.click_pt(&add, "Tambahkan bahan", "flow_upload_failed")?;
-            if ctx.wait_for(picker_evidence, 8, 400) {
-                picker_open = true;
-                break;
-            }
-            ctx.log(&format!(
-                "picker belum terbuka sesudah klik ke-{attempt} - klik ulang"
-            ));
-        }
-        if !picker_open {
-            return Err(
-                "flow_upload_failed: picker tidak terbuka sesudah 3x klik Tambahkan bahan"
-                    .to_string(),
-            );
-        }
-    }
+    ensure_picker_open(ctx)?;
     install_guard(ctx);
 
     let start_count = start_chips.len();
     for (fi, (name, path)) in files.iter().enumerate() {
+        // Picker MENUTUP sesudah tiap tempel (perilaku Flow);
+        // siklus berkas berikutnya wajib membukanya lagi —
+        // persis disiplin uploadViaPicker skrip. Tanpa ini
+        // berkas ke-2 selalu gagal di tombol Upload media
+        // (terbukti uji driver 22:23 dan 22:52: berkas pertama
+        // selalu tertempel, job selalu mati di berkas kedua).
+        ensure_picker_open(ctx)?;
         let chips_before = composer_imgs(ctx)?;
         let mut want_src = String::new();
         match picker_search(ctx, name) {
