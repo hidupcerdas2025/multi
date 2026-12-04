@@ -56,6 +56,19 @@ pub struct AutomationSettings {
     /// muncul di akun Pro; 720p dari video 360p adalah upscale).
     #[serde(default)]
     pub vid_download_resolution: String,
+    // Default job Google Vids (mode vids_clip, 2026-12-04): model
+    // selalu Omni; kolom job yang kosong diisi dari sini.
+    #[serde(default = "default_vids_duration")]
+    pub vids_duration: u32,
+    #[serde(default = "default_vids_ratio")]
+    pub vids_ratio: String,
+    #[serde(default = "default_vids_resolution")]
+    pub vids_resolution: String,
+    /// Batas generate Vids per akun per hari (penghitung di
+    /// automation-vids.json). Bawaan 10 sesuai rancangan vids_clip;
+    /// deteksi pesan batas Vids tetap berjaga di luar angka ini.
+    #[serde(default = "default_daily_cap")]
+    pub vids_daily_cap: u32,
     // Tempo & batas aman (mitigasi blokir "aktivitas tidak biasa").
     #[serde(default = "default_gap_min")]
     pub gap_min_secs: u64,
@@ -105,6 +118,15 @@ fn default_vid_resolution() -> String {
 fn default_vid_duration() -> u32 {
     4
 }
+fn default_vids_duration() -> u32 {
+    10
+}
+fn default_vids_ratio() -> String {
+    "9:16".to_string()
+}
+fn default_vids_resolution() -> String {
+    "720p".to_string()
+}
 fn default_img_download_resolution() -> String {
     "1K".to_string()
 }
@@ -136,6 +158,10 @@ impl Default for AutomationSettings {
             vid_duration: default_vid_duration(),
             vid_count: default_one(),
             vid_download_resolution: String::new(),
+            vids_duration: default_vids_duration(),
+            vids_ratio: default_vids_ratio(),
+            vids_resolution: default_vids_resolution(),
+            vids_daily_cap: default_daily_cap(),
             gap_min_secs: default_gap_min(),
             gap_max_secs: default_gap_max(),
             daily_cap: default_daily_cap(),
@@ -546,6 +572,141 @@ pub fn record_credits<R: Runtime>(
 #[tauri::command]
 pub fn get_credits_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<CreditEntry>, String> {
     Ok(load_credits(&app))
+}
+
+// ============================================================
+// Pemakaian Google Vids per akun (mode vids_clip, 2026-12-04)
+//
+// Vids tidak menampilkan kredit; batas amannya adalah jumlah
+// generate per akun per hari. Setiap klik "Buat" yang benar-benar
+// memulai generate dicatat driver di AppLocalData/
+// automation-vids.json: {account_id, date (YYYY-MM-DD lokal),
+// count, limit_hit}. Worker menolak job vids_clip baru untuk
+// akun yang count-nya mencapai setelan vids_daily_cap, dan
+// driver berhenti dengan "vids_daily_limit" (menandai limit_hit)
+// bila halaman Vids sendiri menampilkan pesan batasnya — angka
+// batas asli Vids belum diketahui, jadi dua lapis ini saling
+// menjaga.
+// ============================================================
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct VidsUsageEntry {
+    pub account_id: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub limit_hit: bool,
+    #[serde(default)]
+    pub at: u64,
+}
+
+fn vids_usage_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .resolve("automation-vids.json", BaseDirectory::AppLocalData)
+        .map_err(|e| e.to_string())
+}
+
+fn today_local() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// Daftar pemakaian Vids; file tidak ada/korup = daftar kosong.
+pub fn load_vids_usage<R: Runtime>(app: &AppHandle<R>) -> Vec<VidsUsageEntry> {
+    let Ok(file) = vids_usage_path(app) else {
+        return Vec::new();
+    };
+    match fs::read_to_string(&file) {
+        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn save_vids_usage<R: Runtime>(
+    app: &AppHandle<R>,
+    entries: &[VidsUsageEntry],
+) -> Result<(), String> {
+    let file = vids_usage_path(app)?;
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_file = file.with_extension("tmp");
+    fs::write(
+        &tmp_file,
+        serde_json::to_vec(entries).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::rename(tmp_file, file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// (jumlah generate hari ini, apakah pesan batas Vids sudah
+/// terlihat hari ini) untuk satu akun.
+pub fn vids_usage_today<R: Runtime>(app: &AppHandle<R>, account_id: &str) -> (u32, bool) {
+    let today = today_local();
+    match load_vids_usage(app)
+        .into_iter()
+        .find(|e| e.account_id == account_id && e.date == today)
+    {
+        Some(entry) => (entry.count, entry.limit_hit),
+        None => (0, false),
+    }
+}
+
+/// Catat satu generate Vids yang benar-benar dimulai (klik Buat
+/// terkonfirmasi berjalan). Mengembalikan hitungan hari ini.
+pub fn record_vids_generate<R: Runtime>(app: &AppHandle<R>, account_id: &str) -> u32 {
+    let today = today_local();
+    let mut entries = load_vids_usage(app);
+    let mut entry = entries
+        .iter()
+        .find(|e| e.account_id == account_id && e.date == today)
+        .cloned()
+        .unwrap_or(VidsUsageEntry {
+            account_id: account_id.to_string(),
+            date: today,
+            count: 0,
+            limit_hit: false,
+            at: 0,
+        });
+    entry.count += 1;
+    entry.at = now_unix();
+    let count = entry.count;
+    entries.retain(|e| !(e.account_id == account_id && e.date == entry.date));
+    entries.push(entry);
+    let _ = save_vids_usage(app, &entries);
+    count
+}
+
+/// Tandai akun kena pesan batas Vids hari ini: job vids_clip
+/// berikutnya untuk akun ini ditolak worker sampai besok.
+pub fn mark_vids_limit<R: Runtime>(app: &AppHandle<R>, account_id: &str) {
+    let today = today_local();
+    let mut entries = load_vids_usage(app);
+    let mut entry = entries
+        .iter()
+        .find(|e| e.account_id == account_id && e.date == today)
+        .cloned()
+        .unwrap_or(VidsUsageEntry {
+            account_id: account_id.to_string(),
+            date: today.clone(),
+            count: 0,
+            limit_hit: false,
+            at: 0,
+        });
+    entry.limit_hit = true;
+    entry.at = now_unix();
+    entries.retain(|e| !(e.account_id == account_id && e.date == today));
+    entries.push(entry);
+    let _ = save_vids_usage(app, &entries);
+}
+
+#[tauri::command]
+pub fn get_vids_usage_list<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<Vec<VidsUsageEntry>, String> {
+    Ok(load_vids_usage(&app))
 }
 
 /// Skrip pengirim batch Kirim-BatchAssets.ps1, tertanam di aplikasi

@@ -8,6 +8,7 @@ mod webview_manager;
 mod clean_webview;
 mod api_server;
 mod jobs;
+mod vids_driver;
 mod automation_store;
 
 async fn run_on_ui_thread<F, T>(app: &tauri::AppHandle, operation: F) -> Result<T, String>
@@ -240,6 +241,7 @@ pub fn run() {
             automation_store::get_warmup_list,
             automation_store::set_account_warmup,
             automation_store::get_credits_list,
+            automation_store::get_vids_usage_list,
             automation_store::save_batch_script,
             service_store::load_services, // <--- Tambahkan baris ini
             service_store::save_services  // <--- Tambahkan baris ini

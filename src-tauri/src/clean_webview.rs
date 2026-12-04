@@ -188,6 +188,19 @@ pub fn human_click(_account_id: String, _x: f64, _y: f64) -> Result<(), String> 
     Err("Jendela bersih hanya tersedia di Windows".to_string())
 }
 
+/// Klik kanan menyerupai manual (Tahap B vids_clip): lintasan
+/// bezier yang sama dengan human_click, tombol kanan — untuk menu
+/// konteks klip Vids ("Luaskan video untuk mengisi adegan").
+#[cfg(windows)]
+pub fn human_right_click(account_id: String, x: f64, y: f64) -> Result<(), String> {
+    imp::human_right_click(account_id, x, y)
+}
+
+#[cfg(not(windows))]
+pub fn human_right_click(_account_id: String, _x: f64, _y: f64) -> Result<(), String> {
+    Err("Jendela bersih hanya tersedia di Windows".to_string())
+}
+
 /// Tempel menyerupai manual (Tahap 3): teks dipasang ke clipboard
 /// Windows lalu Ctrl+V dikirim sebagai kejadian tombol CDP,
 /// sehingga halaman menerima kejadian paste asli berisi teks itu.
@@ -298,6 +311,12 @@ mod imp {
             reply: mpsc::Sender<Result<String, String>>,
         },
         Click {
+            account_id: String,
+            x: f64,
+            y: f64,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        RightClick {
             account_id: String,
             x: f64,
             y: f64,
@@ -493,6 +512,18 @@ mod imp {
         })?;
         rx.recv_timeout(Duration::from_secs(20))
             .map_err(|_| "click timed out".to_string())?
+    }
+
+    pub fn human_right_click(account_id: String, x: f64, y: f64) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        send_cmd(Cmd::RightClick {
+            account_id,
+            x,
+            y,
+            reply: tx,
+        })?;
+        rx.recv_timeout(Duration::from_secs(20))
+            .map_err(|_| "right click timed out".to_string())?
     }
 
     pub fn paste_text(account_id: String, text: String) -> Result<(), String> {
@@ -747,6 +778,27 @@ mod imp {
                         Ok(webview) => {
                             human_click_on(&webview, &mut acc.last_mouse, x, y)
                         }
+                        Err(error) => Err(error.to_string()),
+                    },
+                    None => Err("jendela bersih tidak ditemukan".to_string()),
+                };
+                let _ = reply.send(result);
+            }
+            Cmd::RightClick {
+                account_id,
+                x,
+                y,
+                reply,
+            } => {
+                let result = match state.accounts.get_mut(&account_id) {
+                    Some(acc) => match unsafe { acc.controller.CoreWebView2() } {
+                        Ok(webview) => human_click_on_btn(
+                            &webview,
+                            &mut acc.last_mouse,
+                            x,
+                            y,
+                            "right",
+                        ),
                         Err(error) => Err(error.to_string()),
                     },
                     None => Err("jendela bersih tidak ditemukan".to_string()),
@@ -1510,6 +1562,16 @@ mod imp {
         tx: f64,
         ty: f64,
     ) -> Result<(), String> {
+        human_click_on_btn(webview, last_mouse, tx, ty, "left")
+    }
+
+    fn human_click_on_btn(
+        webview: &ICoreWebView2,
+        last_mouse: &mut (f64, f64),
+        tx: f64,
+        ty: f64,
+        button: &str,
+    ) -> Result<(), String> {
         let (sx, sy) = *last_mouse;
         let dx = tx - sx;
         let dy = ty - sy;
@@ -1521,7 +1583,7 @@ mod imp {
         let send_mouse = |etype: &str, x: f64, y: f64, pressed: bool| {
             let mut params = serde_json::json!({"type": etype, "x": x, "y": y});
             if pressed {
-                params["button"] = serde_json::json!("left");
+                params["button"] = serde_json::json!(button);
                 params["clickCount"] = serde_json::json!(1);
             }
             cdp_call(webview, "Input.dispatchMouseEvent", &params.to_string())

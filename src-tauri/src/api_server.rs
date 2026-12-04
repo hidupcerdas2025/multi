@@ -236,7 +236,7 @@ fn clean_route(
 /// rumus webview_manager::open_default_bounds (piksel logis dari
 /// layout .webview-host) lalu memberi tahu frontend berpindah ke
 /// layar akun ini, sama seperti jalur wry.
-fn open_clean_default_bounds(
+pub fn open_clean_default_bounds(
     app: &AppHandle,
     account_id: String,
     url: String,
@@ -760,6 +760,21 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         // mode (gambar/video). Nilai yang disebut job selalu menang.
         {
             let settings = crate::automation_store::load_settings(app);
+            // Mode Vids (2026-12-04): default dari setelan Vids,
+            // BUKAN default video Flow (model Omni tetap, hitungan
+            // selalu 1 klip).
+            if mode.trim() == "vids_clip" {
+                if aspect_ratio.trim().is_empty() {
+                    aspect_ratio = settings.vids_ratio.clone();
+                }
+                if resolution.trim().is_empty() {
+                    resolution = settings.vids_resolution.clone();
+                }
+                if duration == 0 {
+                    duration = settings.vids_duration;
+                }
+                count = 1;
+            }
             let is_video = mode.contains("video");
             if model.trim().is_empty() {
                 model = if is_video {
@@ -788,7 +803,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             if is_video && duration == 0 {
                 duration = settings.vid_duration;
             }
-            if count == 0 {
+            if count == 0 && mode.trim() != "vids_clip" {
                 count = if is_video {
                     settings.vid_count
                 } else {

@@ -178,6 +178,33 @@ pub fn create_job<R: Runtime>(
     let _guard = JOB_LOCK
         .lock()
         .map_err(|_| "job state unavailable".to_string())?;
+    // Gerbang mesin per mode (2026-12-04): job Vids hanya untuk
+    // akun bersih dan maks 3 berkas; job Flow tidak boleh masuk
+    // akun bersih (kedua mesin tidak bisa bertukar halaman).
+    if mode == "vids_clip" {
+        if files.len() > 3 {
+            return Err("vids_files_max".to_string());
+        }
+        if account_id != "auto" {
+            let accounts = account_store::load_accounts_vec(app)?;
+            let account = accounts
+                .iter()
+                .find(|a| a.id == account_id)
+                .ok_or_else(|| "account_not_found".to_string())?;
+            let url = account.url.clone().unwrap_or_default();
+            if !crate::clean_webview::is_clean_account(app, &account_id, &url) {
+                return Err("vids_wrong_account".to_string());
+            }
+        }
+    } else if account_id != "auto" {
+        let accounts = account_store::load_accounts_vec(app)?;
+        if let Some(account) = accounts.iter().find(|a| a.id == account_id) {
+            let url = account.url.clone().unwrap_or_default();
+            if crate::clean_webview::is_clean_account(app, &account_id, &url) {
+                return Err("flow_wrong_account".to_string());
+            }
+        }
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let dir = jobs_dir(app)?;
     let input_dir = dir.join(&id).join("input");
@@ -384,6 +411,17 @@ fn process_job(app: &AppHandle, job: &mut Job) {
         );
         return;
     }
+    // Mode Vids (2026-12-04): digerakkan driver Rust lewat
+    // primitif akun bersih (bukan skrip halaman) — driver membuka
+    // akunnya sendiri dan menandai stage vids_* selama berjalan.
+    if job.mode == "vids_clip" {
+        mark(app, job, "running", "vids_opening", None);
+        match crate::vids_driver::run(app, job) {
+            Ok(()) => mark(app, job, "done", "page_done", None),
+            Err(code) => mark(app, job, "failed", "page_failed", Some(code)),
+        }
+        return;
+    }
     // Tahap 1: buka akun job.
     mark(app, job, "running", "opening_account", None);
     if let Err(error) = open_account_on_main_thread(app, &job.account_id) {
@@ -582,6 +620,40 @@ fn auto_candidates(
     out
 }
 
+/// Kandidat akun untuk job vids_clip berkode "auto": akun
+/// bersih yang belum kena pesan batas Vids hari ini dan belum
+/// mencapai cap harian Vids, terurut pemakaian hari ini paling
+/// sedikit dulu (sisa kuota terbesar).
+fn vids_auto_candidates(
+    app: &AppHandle,
+    settings: &crate::automation_store::AutomationSettings,
+) -> Vec<String> {
+    let accounts = match account_store::load_accounts_vec(app) {
+        Ok(accounts) => accounts,
+        Err(_) => return Vec::new(),
+    };
+    let mut scored: Vec<(u32, String)> = Vec::new();
+    for account in accounts.iter() {
+        let url = account.url.clone().unwrap_or_default();
+        if !crate::clean_webview::is_clean_account(app, &account.id, &url) {
+            continue;
+        }
+        if crate::automation_store::is_quarantined(app, &account.id) {
+            continue;
+        }
+        let (used, limit_hit) = crate::automation_store::vids_usage_today(app, &account.id);
+        if limit_hit {
+            continue;
+        }
+        if settings.vids_daily_cap > 0 && used >= settings.vids_daily_cap {
+            continue;
+        }
+        scored.push((used, account.id.clone()));
+    }
+    scored.sort_by_key(|(used, _)| *used);
+    scored.into_iter().map(|(_, id)| id).collect()
+}
+
 /// Angka acak dalam [min_s, max_s] dari jam sistem (cukup untuk
 /// keperluan jeda; bukan untuk kriptografi).
 fn jitter_in(min_s: u64, max_s: u64) -> u64 {
@@ -638,8 +710,42 @@ pub fn start_worker(app: AppHandle) {
                 // kebijakan biasa. Dipilih ulang tiap pindaian karena
                 // saldo berubah antar waktu; penugasan disimpan hanya
                 // saat job benar-benar terpilih jalan.
+                let is_vids = job.mode == "vids_clip";
                 let mut auto_resolved = false;
-                if job.account_id == "auto" {
+                if is_vids && job.account_id == "auto" {
+                    let candidates = vids_auto_candidates(&app, &settings);
+                    if candidates.is_empty() {
+                        mark(
+                            &app,
+                            &mut job,
+                            "failed",
+                            "auto_select",
+                            Some("no_account_available".to_string()),
+                        );
+                        continue;
+                    }
+                    let mut chosen: Option<String> = None;
+                    for cand in candidates.iter() {
+                        let (_, last_run) = account_usage_today(&all, cand);
+                        if last_run == 0 {
+                            chosen = Some(cand.clone());
+                            break;
+                        }
+                        let gap = jitter_in(settings.gap_min_secs, settings.gap_max_secs);
+                        if now >= last_run.saturating_add(gap) {
+                            chosen = Some(cand.clone());
+                            break;
+                        }
+                    }
+                    match chosen {
+                        Some(id) => {
+                            job.account_id = id;
+                            auto_resolved = true;
+                        }
+                        None => continue,
+                    }
+                }
+                if job.account_id == "auto" && !is_vids {
                     let candidates = auto_candidates(&app, &all, &settings, &job);
                     if candidates.is_empty() {
                         mark(
@@ -700,7 +806,30 @@ pub fn start_worker(app: AppHandle) {
                     }
                 }
                 let (used_today, last_run) = account_usage_today(&all, &job.account_id);
-                if settings.daily_cap > 0 && used_today >= settings.daily_cap {
+                if is_vids {
+                    let (vids_used, vids_limit) =
+                        crate::automation_store::vids_usage_today(&app, &job.account_id);
+                    if vids_limit {
+                        mark(
+                            &app,
+                            &mut job,
+                            "failed",
+                            "vids_daily_limit",
+                            Some("vids_daily_limit".to_string()),
+                        );
+                        continue;
+                    }
+                    if settings.vids_daily_cap > 0 && vids_used >= settings.vids_daily_cap {
+                        mark(
+                            &app,
+                            &mut job,
+                            "failed",
+                            "vids_daily_cap",
+                            Some("vids_daily_cap_reached".to_string()),
+                        );
+                        continue;
+                    }
+                } else if settings.daily_cap > 0 && used_today >= settings.daily_cap {
                     mark(
                         &app,
                         &mut job,

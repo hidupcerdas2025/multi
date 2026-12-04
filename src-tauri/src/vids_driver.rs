@@ -1,0 +1,909 @@
+// ============================================================
+// Driver Google Vids (mode job "vids_clip") — AkariuMulti
+//
+// Berbeda dengan job Flow (skrip JS disuntik ke halaman), job
+// Vids digerakkan worker dari sisi Rust memakai primitif akun
+// bersih Tahap 3 (eval bernilai balik, klik menyerupai manual,
+// paste clipboard asli, upload CDP) — halaman Vids tidak perlu
+// disuntik apa pun. Seluruh langkah ditambatkan ke pemetaan DOM
+// terverifikasi 2026-12-03/04 (berkas studi DOM Vids):
+//
+//   - sheet panel tertutup = semua elemen panel ber-rect 0x0;
+//     buka dulu lewat tombol toolbar "Buat klip video AI".
+//   - tombol generate = aria-label "Buat" dengan textContent
+//     KOSONG di kanan bawah panel; elemen aria-label "Buat" lain
+//     adalah TAB dan mengkliknya tidak melakukan apa-apa.
+//   - slider durasi = input range Material yang kotaknya ikut
+//     bergeser mengikuti thumb; klik tepi = ∓1 dtk, rect wajib
+//     dibaca ulang tiap langkah, lalu verifikasi ringkasan
+//     "Setelan pembuatan: Omni, <res>, <aspek>, <N> detik".
+//   - sinyal progres = 1 progressbar + teks "Wujudkan visi Anda"
+//     + persen + tombol "Batal"; sinyal selesai = progressbar
+//     hilang + tombol "Sisipkan" / lencana "720p • 0:03" muncul.
+//   - aria-label kolom prompt berganti sesudah ada bahan
+//     ("Deskripsikan video Anda..." -> "Tentukan cara Anda...").
+//
+// Kode error job: vids_not_logged_in, vids_page_load_failed,
+// vids_panel_not_found, vids_upload_failed, vids_prompt_failed,
+// vids_settings_mismatch, vids_resolution_unavailable,
+// vids_prompt_not_accepted, vids_daily_limit,
+// vids_generation_failed, vids_generation_timeout,
+// vids_insert_failed, vids_export_failed.
+// ============================================================
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tauri::AppHandle;
+
+use crate::account_store;
+use crate::automation_store;
+use crate::clean_webview;
+use crate::jobs::{self, Job};
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_hms() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
+}
+
+fn sleep(secs: u64) {
+    std::thread::sleep(Duration::from_secs(secs));
+}
+
+/// Konteks satu job Vids: akun, parameter efektif, dan log
+/// langkah yang diakhiri ke folder hasil (akariu-log-<id>.txt).
+struct Ctx {
+    account_id: String,
+    log: Vec<String>,
+}
+
+impl Ctx {
+    fn log(&mut self, message: &str) {
+        let line = format!("[{}] {}", now_hms(), message);
+        eprintln!("[akariumulti-vids] {line}");
+        self.log.push(line);
+    }
+
+    /// Eval skrip dan uraikan hasilnya. ExecuteScript mengembalikan
+    /// nilai JS sebagai teks JSON; skrip driver selalu mengembalikan
+    /// JSON.stringify(...), jadi hasilnya string JSON di dalam
+    /// string JSON — uraikan dua lapis bila perlu.
+    fn eval(&self, script: &str) -> Result<serde_json::Value, String> {
+        let raw = clean_webview::eval_value(self.account_id.clone(), script.to_string())?;
+        let first: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+        if let Some(inner_text) = first.as_str() {
+            if let Ok(inner) = serde_json::from_str::<serde_json::Value>(inner_text) {
+                return Ok(inner);
+            }
+        }
+        Ok(first)
+    }
+
+    fn eval_ok(&self, script: &str) -> bool {
+        self.eval(script).is_ok()
+    }
+
+    /// Klik menyerupai manual; kegagalan dipetakan ke kode error
+    /// langkah yang sedang berjalan.
+    fn click(&mut self, x: f64, y: f64, what: &str, err: &str) -> Result<(), String> {
+        self.log(&format!("klik {what} di ({x:.0},{y:.0})"));
+        clean_webview::human_click(self.account_id.clone(), x, y)
+            .map_err(|e| format!("{err}: {e}"))
+    }
+
+    /// Tunggu kondisi eval sampai benar atau batas waktu habis.
+    /// Mengembalikan true bila kondisi tercapai.
+    fn wait_for(
+        &mut self,
+        script: &str,
+        timeout_secs: u64,
+        poll_secs: u64,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        loop {
+            if let Ok(value) = self.eval(script) {
+                if value.as_bool() == Some(true)
+                    || value.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                {
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            sleep(poll_secs);
+        }
+    }
+}
+
+/// Ambil titik tengah {x, y} dari hasil eval pencari elemen.
+fn point(value: &serde_json::Value) -> Option<(f64, f64)> {
+    if value.get("found").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+    let x = value.get("x")?.as_f64()?;
+    let y = value.get("y")?.as_f64()?;
+    Some((x, y))
+}
+
+/// Pencari tombol generik: aria-label diawali `prefix` ATAU teks
+/// persis `text`, hanya yang rect-nya nyata (bukan 0x0 sheet
+/// tertutup). Mengembalikan {found, x, y, disabled}.
+fn find_button_script(aria_prefix: &str, text_exact: &str) -> String {
+    format!(
+        r#"(()=>{{const els=[...document.querySelectorAll('button,[role=menuitem],[role=menuitemradio],[role=option]')];const el=els.find(e=>{{const al=e.getAttribute('aria-label')||'';const t=(e.textContent||'').trim();const match={prefix_js}||{text_js};if(!match)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}});if(!el)return JSON.stringify({{found:false}});const r=el.getBoundingClientRect();return JSON.stringify({{found:true,x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!(el.disabled||el.getAttribute('aria-disabled')==='true'),label:(el.getAttribute('aria-label')||el.textContent||'').trim().slice(0,60)}});}})()"#,
+        prefix_js = if aria_prefix.is_empty() {
+            "false".to_string()
+        } else {
+            format!("al.includes({0})||t.includes({0})", serde_json::json!(aria_prefix))
+        },
+        text_js = if text_exact.is_empty() {
+            "false".to_string()
+        } else {
+            format!("t==={}", serde_json::json!(text_exact))
+        },
+    )
+}
+
+/// Skrip pencari kolom prompt (dua kemungkinan aria-label).
+const FIND_PROMPT_FIELD: &str = r#"(()=>{const f=[...document.querySelectorAll('[aria-label^="Deskripsikan video"],[aria-label^="Tentukan cara"]')].find(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;});if(!f)return JSON.stringify({found:false});const r=f.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2,text:f.textContent||''});})()"#;
+
+fn set_stage(app: &AppHandle, job: &mut Job, stage: &str) {
+    job.stage = stage.to_string();
+    job.updated_at = now_unix();
+    let _ = jobs::save_job(app, job);
+}
+
+/// Simpan log job ke folder hasil (pola nama sama seperti log
+/// job Flow: akariu-log-<8 id>.txt).
+fn flush_log(app: &AppHandle, job: &Job, ctx: &Ctx) {
+    if !automation_store::load_settings(app).save_job_log {
+        return;
+    }
+    let dir = automation_store::downloads_dir(app);
+    let short: String = job.id.chars().take(8).collect();
+    let path = dir.join(format!("akariu-log-{short}.txt"));
+    let body = ctx.log.join("\n") + "\n";
+    let _ = std::fs::write(path, body);
+}
+
+/// Titik masuk driver: dipanggil process_job untuk job
+/// vids_clip. Ok(()) = klip jadi dan MP4 terunduh ke folder
+/// hasil; Err(kode) = gagal dengan kode error vids_*.
+pub fn run(app: &AppHandle, job: &mut Job) -> Result<(), String> {
+    let settings = automation_store::load_settings(app);
+    let mut ctx = Ctx {
+        account_id: job.account_id.clone(),
+        log: Vec::new(),
+    };
+    let result = run_steps(app, job, &settings, &mut ctx);
+    if let Err(code) = &result {
+        ctx.log(&format!("GAGAL: {code}"));
+    } else {
+        ctx.log("SELESAI: klip terunduh ke folder hasil");
+    }
+    flush_log(app, job, &ctx);
+    result
+}
+
+fn run_steps(
+    app: &AppHandle,
+    job: &mut Job,
+    settings: &automation_store::AutomationSettings,
+    ctx: &mut Ctx,
+) -> Result<(), String> {
+    // Parameter efektif job.
+    let duration: u32 = if (3..=15).contains(&job.duration) {
+        job.duration
+    } else {
+        settings.vids_duration.clamp(3, 15)
+    };
+    let aspect_word = if job.aspect_ratio.trim() == "16:9" {
+        "Lanskap"
+    } else {
+        "Potret"
+    };
+    let resolution = if job.resolution.trim() == "1080p" {
+        "1080p"
+    } else {
+        "720p"
+    };
+    ctx.log(&format!(
+        "job {} akun {} durasi {} aspek {} resolusi {} berkas {}",
+        job.id,
+        job.account_id,
+        duration,
+        aspect_word,
+        resolution,
+        job.files.len()
+    ));
+
+    set_stage(app, job, "vids_opening");
+    open_account(app, job, ctx)?;
+
+    set_stage(app, job, "vids_new_project");
+    new_project(ctx)?;
+
+    set_stage(app, job, "vids_panel");
+    open_panel(ctx)?;
+
+    if !job.files.is_empty() {
+        set_stage(app, job, "vids_upload");
+        upload_files(app, job, ctx)?;
+    }
+
+    set_stage(app, job, "vids_prompt");
+    fill_prompt(job, ctx)?;
+
+    set_stage(app, job, "vids_settings");
+    apply_settings(duration, aspect_word, resolution, ctx)?;
+
+    set_stage(app, job, "vids_generating");
+    start_generation(app, ctx)?;
+    wait_generation(app, ctx)?;
+
+    set_stage(app, job, "vids_insert");
+    insert_clip(ctx)?;
+
+    // Perbaikan orientasi potret paling baik diusahakan, tidak
+    // menggagalkan job pada Tahap B (kontrolnya baru terpetakan
+    // di Chrome; verifikasi visual di Tahap C).
+    if aspect_word == "Potret" {
+        portrait_fix(ctx);
+    }
+
+    set_stage(app, job, "vids_export");
+    export_mp4(app, job, ctx)?;
+    Ok(())
+}
+
+/// Buka akun bersih pada bounds bawaan (rumus yang sama dengan
+/// endpoint /open API) lalu tunggu halamannya menjawab eval.
+fn open_account(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
+    let accounts = account_store::load_accounts_vec(app)?;
+    let account = accounts
+        .iter()
+        .find(|a| a.id == job.account_id)
+        .ok_or_else(|| "account_not_found".to_string())?;
+    let url = account
+        .url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| "https://vids.google.com".to_string());
+    crate::api_server::open_clean_default_bounds(app, job.account_id.clone(), url)
+        .map_err(|e| format!("vids_page_load_failed: {e}"))?;
+    ctx.log("akun bersih dibuka, menunggu halaman menjawab");
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        if ctx.eval_ok("document.title") {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("vids_page_load_failed".to_string());
+        }
+        sleep(2);
+    }
+    sleep(3);
+    // Halaman error keluarga Docs ("Memuat masalah"): bersihkan
+    // service worker + cache lalu muat ulang sekali (resep studi).
+    let body = ctx
+        .eval("document.body ? document.body.innerText.slice(0, 200) : ''")
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    if body.contains("Memuat masalah") {
+        ctx.log("halaman 'Memuat masalah' — membersihkan SW/cache dan memuat ulang");
+        let _ = ctx.eval(
+            "(async()=>{try{const regs=await navigator.serviceWorker.getRegistrations();for(const r of regs)await r.unregister();}catch(e){} try{const keys=await caches.keys();for(const k of keys)await caches.delete(k);}catch(e){} return 'cleaned';})()",
+        );
+        let _ = clean_webview::reload(ctx.account_id.clone());
+        sleep(6);
+    }
+    let href = ctx
+        .eval("location.href")
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    if href.contains("accounts.google.com") {
+        return Err("vids_not_logged_in".to_string());
+    }
+    ctx.log(&format!("halaman aktif: {href}"));
+    Ok(())
+}
+
+/// Buat proyek baru dari beranda Vids (keputusan rancangan:
+/// proyek baru per job). Bila akun terbuka di editor proyek
+/// lama, kembali dulu ke beranda.
+fn new_project(ctx: &mut Ctx) -> Result<(), String> {
+    let href = ctx
+        .eval("location.href")
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    if href.contains("/videos/d/") {
+        ctx.log("akun terbuka di editor lama — kembali ke beranda Vids");
+        clean_webview::navigate(ctx.account_id.clone(), "https://vids.google.com/".to_string())
+            .map_err(|e| format!("vids_page_load_failed: {e}"))?;
+        sleep(5);
+    }
+    // Cari templat "Video kosong" di beranda.
+    let find_kosong = r#"(()=>{const els=[...document.querySelectorAll('div,button,a,[role=button]')].filter(e=>(e.textContent||'').trim()==='Video kosong');const vis=els.map(e=>({e,r:e.getBoundingClientRect()})).filter(o=>o.r.width>0&&o.r.height>0);if(!vis.length)return JSON.stringify({found:false});vis.sort((a,b)=>(a.r.width*a.r.height)-(b.r.width*b.r.height));const r=vis[0].r;return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#;
+    let mut target: Option<(f64, f64)> = None;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while Instant::now() < deadline {
+        if let Ok(value) = ctx.eval(find_kosong) {
+            if let Some(p) = point(&value) {
+                target = Some(p);
+                break;
+            }
+        }
+        // Beranda bisa saja menampilkan tombol masuk (belum login).
+        let body = ctx
+            .eval("document.body ? document.body.innerText.slice(0, 300) : ''")
+            .ok()
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .unwrap_or_default();
+        if body.contains("Memuat masalah") {
+            return Err("vids_page_load_failed".to_string());
+        }
+        sleep(3);
+    }
+    let (x, y) = target.ok_or_else(|| {
+        // Tidak menemukan "Video kosong": bila halaman justru
+        // sudah editor kosong, lanjut; selain itu gagal muat.
+        "vids_page_load_failed".to_string()
+    })?;
+    ctx.click(x, y, "templat Video kosong", "vids_page_load_failed")?;
+    // Tunggu editor: URL /videos/d/ + toolbar klip AI hadir.
+    let ready = ctx.wait_for(
+        "(()=>{const ok=location.href.includes('/videos/d/')&&[...document.querySelectorAll('button')].some(e=>(e.getAttribute('aria-label')||'').includes('Buat klip video AI'));return JSON.stringify({ok});})()",
+        45,
+        3,
+    );
+    if !ready {
+        return Err("vids_page_load_failed".to_string());
+    }
+    ctx.log("proyek baru terbuka di editor");
+    sleep(2);
+    Ok(())
+}
+
+/// Pastikan sheet panel Buat terbuka dengan geometri nyata.
+fn open_panel(ctx: &mut Ctx) -> Result<(), String> {
+    if ctx.eval(FIND_PROMPT_FIELD).ok().and_then(|v| point(&v)).is_some() {
+        ctx.log("panel Buat sudah terbuka");
+        return Ok(());
+    }
+    // Sheet tertutup: klik tombol toolbar "Buat klip video AI".
+    let toolbar = ctx
+        .eval(&find_button_script("Buat klip video AI", ""))
+        .map_err(|e| format!("vids_panel_not_found: {e}"))?;
+    if let Some((x, y)) = point(&toolbar) {
+        ctx.click(x, y, "toolbar Buat klip video AI", "vids_panel_not_found")?;
+        sleep(3);
+    }
+    if ctx.eval(FIND_PROMPT_FIELD).ok().and_then(|v| point(&v)).is_some() {
+        ctx.log("panel Buat terbuka lewat toolbar");
+        return Ok(());
+    }
+    // Formulir masih tertutup sebagai galeri inspirasi: "Luaskan".
+    let expand = ctx
+        .eval(&find_button_script("Luaskan", "Luaskan"))
+        .unwrap_or(serde_json::Value::Null);
+    if let Some((x, y)) = point(&expand) {
+        ctx.click(x, y, "Luaskan formulir", "vids_panel_not_found")?;
+        sleep(2);
+    }
+    if ctx.eval(FIND_PROMPT_FIELD).ok().and_then(|v| point(&v)).is_some() {
+        ctx.log("panel Buat terbuka lewat Luaskan");
+        return Ok(());
+    }
+    Err("vids_panel_not_found".to_string())
+}
+
+/// Pasang berkas satu per satu (disiplin picker Flow): klik
+/// tambah bahan -> tunggu input file -> upload -> verifikasi
+/// penghitung "N/3 dipilih" naik.
+fn upload_files(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
+    let input_dir = jobs::jobs_dir(app)?.join(&job.id).join("input");
+    for (index, name) in job.files.iter().enumerate() {
+        let path = input_dir.join(name);
+        let path_str = path.to_string_lossy().to_string();
+        let add = ctx
+            .eval(&find_button_script("Tambahkan avatar atau bahan", ""))
+            .map_err(|e| format!("vids_upload_failed: {e}"))?;
+        let (x, y) = point(&add).ok_or_else(|| "vids_upload_failed".to_string())?;
+        ctx.click(x, y, "Tambahkan avatar atau bahan", "vids_upload_failed")?;
+        sleep(1);
+        // Di sebagian akun klik itu membuka menu ubin: pilih Upload.
+        let tile = ctx
+            .eval(&find_button_script("", "Upload"))
+            .unwrap_or(serde_json::Value::Null);
+        if let Some((tx, ty)) = point(&tile) {
+            ctx.click(tx, ty, "ubin Upload", "vids_upload_failed")?;
+            sleep(1);
+        }
+        let has_input = ctx.wait_for(
+            "(()=>JSON.stringify({ok:document.querySelectorAll('input[type=file]').length>0}))()",
+            12,
+            1,
+        );
+        if !has_input {
+            return Err("vids_upload_failed".to_string());
+        }
+        clean_webview::upload_files(ctx.account_id.clone(), vec![path_str], None)
+            .map_err(|e| format!("vids_upload_failed: {e}"))?;
+        ctx.log(&format!("berkas {} terpasang, menunggu penghitung", index + 1));
+        let want = index + 1;
+        let counter_script = format!(
+            r#"(()=>{{const m=(document.body.innerText||'').match(/(\d)\/3 dipilih/);return JSON.stringify({{ok:!!m&&parseInt(m[1])>={want}}});}})()"#
+        );
+        if !ctx.wait_for(&counter_script, 30, 2) {
+            return Err("vids_upload_failed".to_string());
+        }
+        ctx.log(&format!("penghitung bahan {want}/3 terverifikasi"));
+    }
+    Ok(())
+}
+
+/// Klik kolom prompt, tempel prompt lewat clipboard asli, lalu
+/// verifikasi isi kolom memuat awal dan akhir teks prompt.
+fn fill_prompt(job: &Job, ctx: &mut Ctx) -> Result<(), String> {
+    let field = ctx
+        .eval(FIND_PROMPT_FIELD)
+        .map_err(|e| format!("vids_prompt_failed: {e}"))?;
+    let (x, y) = point(&field).ok_or_else(|| "vids_prompt_failed".to_string())?;
+    ctx.click(x, y, "kolom prompt", "vids_prompt_failed")?;
+    sleep(1);
+    clean_webview::paste_text(ctx.account_id.clone(), job.prompt.clone())
+        .map_err(|e| format!("vids_prompt_failed: {e}"))?;
+    sleep(1);
+    let after = ctx
+        .eval(FIND_PROMPT_FIELD)
+        .map_err(|e| format!("vids_prompt_failed: {e}"))?;
+    let text = after
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let prompt = job.prompt.trim();
+    let head: String = prompt.chars().take(24).collect();
+    let tail: String = prompt
+        .chars()
+        .rev()
+        .take(24)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if !text.contains(&head) || (!tail.is_empty() && !text.contains(&tail)) {
+        ctx.log(&format!(
+            "isi kolom sesudah tempel tidak cocok (awal: {}...)",
+            text.chars().take(40).collect::<String>()
+        ));
+        return Err("vids_prompt_failed".to_string());
+    }
+    ctx.log("prompt tertempel dan terverifikasi");
+    Ok(())
+}
+
+/// Baca ringkasan setelan dari aria-label tombolnya:
+/// "Setelan pembuatan: Omni, 720p, Potret, 10 detik".
+fn read_summary(ctx: &mut Ctx) -> Result<String, String> {
+    let value = ctx.eval(
+        r#"(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'').startsWith('Setelan pembuatan'));return b?b.getAttribute('aria-label'):'';})()"#,
+    )?;
+    Ok(value.as_str().unwrap_or("").to_string())
+}
+
+fn summary_matches(summary: &str, duration: u32, aspect_word: &str, resolution: &str) -> bool {
+    let aspect_ok = summary.contains(aspect_word)
+        || (aspect_word == "Potret" && summary.contains("Portrait"))
+        || (aspect_word == "Lanskap" && summary.contains("Landscape"));
+    let dur_ok = summary.contains(&format!("{duration} detik"))
+        || summary.contains(&format!("{duration} seconds"))
+        || summary.contains(&format!("{duration} second"));
+    aspect_ok && dur_ok && summary.contains(resolution)
+}
+
+/// Terapkan durasi/aspek/resolusi lewat popup "Setelan
+/// pembuatan", lalu baca balik ringasannya sebagai verifikasi.
+fn apply_settings(
+    duration: u32,
+    aspect_word: &str,
+    resolution: &str,
+    ctx: &mut Ctx,
+) -> Result<(), String> {
+    let before = read_summary(ctx).unwrap_or_default();
+    ctx.log(&format!("setelan awal: {before}"));
+    if summary_matches(&before, duration, aspect_word, resolution) {
+        ctx.log("setelan sudah sesuai job — popup tidak dibuka");
+        return Ok(());
+    }
+    let btn = ctx
+        .eval(&find_button_script("Setelan pembuatan", ""))
+        .map_err(|e| format!("vids_settings_mismatch: {e}"))?;
+    let (x, y) = point(&btn).ok_or_else(|| "vids_settings_mismatch".to_string())?;
+    ctx.click(x, y, "Setelan pembuatan", "vids_settings_mismatch")?;
+    sleep(1);
+
+    // --- Durasi: klik tepi slider selangkah demi selangkah. ---
+    let slider_probe = r#"(()=>{const s=document.querySelector('[role=slider][aria-label="Durasi video"]');if(!s)return JSON.stringify({found:false});const r=s.getBoundingClientRect();return JSON.stringify({found:true,v:parseInt(s.value),x:r.x,w:r.width,y:r.y+r.height/2});})()"#;
+    let mut current: Option<u32> = None;
+    for _ in 0..20 {
+        let probe = ctx
+            .eval(slider_probe)
+            .map_err(|e| format!("vids_settings_mismatch: {e}"))?;
+        if probe.get("found").and_then(|v| v.as_bool()) != Some(true) {
+            return Err("vids_settings_mismatch".to_string());
+        }
+        let value = probe.get("v").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        current = Some(value);
+        if value == duration {
+            break;
+        }
+        let sx = probe.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sw = probe.get("w").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sy = probe.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let click_x = if value > duration { sx + 3.0 } else { sx + sw - 3.0 };
+        ctx.click(click_x, sy, "tepi slider durasi", "vids_settings_mismatch")?;
+        std::thread::sleep(Duration::from_millis(350));
+    }
+    if current != Some(duration) {
+        return Err("vids_settings_mismatch".to_string());
+    }
+    ctx.log(&format!("slider durasi terpasang {duration} dtk"));
+
+    // --- Aspek: radio bernama persis "Potret"/"Lanskap". ---
+    let aspect_script = format!(
+        r#"(()=>{{const word={};const els=[...document.querySelectorAll('[role=radio],input[type=radio]')];const el=els.find(e=>(e.getAttribute('aria-label')||'')===word);if(!el)return JSON.stringify({{found:false}});const r=el.getBoundingClientRect();return JSON.stringify({{found:true,x:r.x+r.width/2,y:r.y+r.height/2,checked:el.getAttribute('aria-checked')==='true'||el.checked===true}});}})()"#,
+        serde_json::json!(aspect_word)
+    );
+    let aspect = ctx
+        .eval(&aspect_script)
+        .map_err(|e| format!("vids_settings_mismatch: {e}"))?;
+    if point(&aspect).is_none() {
+        return Err("vids_settings_mismatch".to_string());
+    }
+    if aspect.get("checked").and_then(|v| v.as_bool()) != Some(true) {
+        let (ax, ay) = point(&aspect).unwrap();
+        ctx.click(ax, ay, "radio aspek", "vids_settings_mismatch")?;
+        sleep(1);
+    }
+
+    // --- Resolusi: hanya bila ringkasan belum memuat target. ---
+    if !before.contains(resolution) {
+        let dropdown = ctx
+            .eval(&find_button_script("Resolusi", ""))
+            .unwrap_or(serde_json::Value::Null);
+        if let Some((dx, dy)) = point(&dropdown) {
+            ctx.click(dx, dy, "dropdown Resolusi", "vids_settings_mismatch")?;
+            sleep(1);
+            let item_script = format!(
+                r#"(()=>{{const items=[...document.querySelectorAll('[role=menuitemradio],[role=option],[role=menuitem]')];const el=items.find(e=>(e.textContent||'').trim()==={});if(!el)return JSON.stringify({{found:false}});const r=el.getBoundingClientRect();return JSON.stringify({{found:true,x:r.x+r.width/2,y:r.y+r.height/2,disabled:el.getAttribute('aria-disabled')==='true'||el.getAttribute('aria-checked')==='true'}});}})()"#,
+                serde_json::json!(resolution)
+            );
+            let item = ctx
+                .eval(&item_script)
+                .map_err(|e| format!("vids_settings_mismatch: {e}"))?;
+            if point(&item).is_none() {
+                return Err("vids_settings_mismatch".to_string());
+            }
+            // Item terpilih sudah membawa aria-checked — finder di
+            // atas menandainya "disabled" semu; bedakan: bila teks
+            // target tidak bisa diklik karena disabled sungguhan,
+            // eval lanjutan di bawah yang memutuskan.
+            let disabled = ctx
+                .eval(&format!(
+                    r#"(()=>{{const items=[...document.querySelectorAll('[role=menuitemradio],[role=option],[role=menuitem]')];const el=items.find(e=>(e.textContent||'').trim()==={});if(!el)return 'missing';if(el.getAttribute('aria-disabled')==='true')return 'disabled';if(el.getAttribute('aria-checked')==='true')return 'checked';return 'enabled';}})()"#,
+                    serde_json::json!(resolution)
+                ))
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_default();
+            match disabled.as_str() {
+                "disabled" => {
+                    // Tutup popup sebelum gagal agar panel bersih.
+                    let _ = ctx.eval(&find_button_script("Setelan pembuatan", ""));
+                    return Err("vids_resolution_unavailable".to_string());
+                }
+                "checked" => {
+                    ctx.log("resolusi target sudah terpilih");
+                }
+                _ => {
+                    let (ix, iy) = point(&item).unwrap();
+                    ctx.click(ix, iy, "item resolusi", "vids_settings_mismatch")?;
+                    sleep(1);
+                }
+            }
+        }
+    }
+
+    // Tutup popup, baca balik ringkasan.
+    let btn2 = ctx
+        .eval(&find_button_script("Setelan pembuatan", ""))
+        .map_err(|e| format!("vids_settings_mismatch: {e}"))?;
+    if let Some((x2, y2)) = point(&btn2) {
+        ctx.click(x2, y2, "tutup Setelan pembuatan", "vids_settings_mismatch")?;
+        sleep(1);
+    }
+    let after = read_summary(ctx).unwrap_or_default();
+    ctx.log(&format!("setelan sesudah: {after}"));
+    if !summary_matches(&after, duration, aspect_word, resolution) {
+        return Err("vids_settings_mismatch".to_string());
+    }
+    Ok(())
+}
+
+/// Klik tombol generate yang benar (aria-label "Buat",
+/// textContent kosong, kanan bawah panel) dan pastikan progres
+/// benar-benar mulai; di titik inilah generate tercatat.
+fn start_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
+    let finder = r#"(()=>{const comp=document.querySelector('[role=complementary]');const scope=comp||document;const els=[...scope.querySelectorAll('button')].filter(e=>(e.getAttribute('aria-label')||'')==='Buat');const vis=els.map(e=>({e,r:e.getBoundingClientRect()})).filter(o=>o.r.width>0&&o.r.height>0);const icon=vis.find(o=>(o.e.textContent||'').trim()==='');const pick=icon||vis[vis.length-1];if(!pick)return JSON.stringify({found:false});const r=pick.r;return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!(pick.e.disabled||pick.e.getAttribute('aria-disabled')==='true')});})()"#;
+    let btn = ctx
+        .eval(finder)
+        .map_err(|e| format!("vids_generation_failed: {e}"))?;
+    let (x, y) = point(&btn).ok_or_else(|| "vids_generation_failed".to_string())?;
+    if btn.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return Err("vids_prompt_not_accepted".to_string());
+    }
+    ctx.click(x, y, "tombol Buat (generate)", "vids_generation_failed")?;
+    // Progres harus terlihat (progressbar / teks wujudkan visi).
+    let started = ctx.wait_for(
+        "(()=>{const bars=document.querySelectorAll('[role=progressbar]').length;const t=document.body.innerText||'';return JSON.stringify({ok:bars>0||t.includes('Wujudkan visi')});})()",
+        20,
+        2,
+    );
+    if !started {
+        return Err("vids_generation_failed".to_string());
+    }
+    let count = automation_store::record_vids_generate(app, &ctx.account_id);
+    ctx.log(&format!("generate dimulai (catatan hari ini: {count})"));
+    Ok(())
+}
+
+/// Tunggu generate selesai: progressbar hilang + Sisipkan /
+/// lencana hasil muncul. Pesan batas dan error halaman dipetakan
+/// ke kode errornya.
+fn wait_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
+    let snapshot = r#"(()=>{const comp=document.querySelector('[role=complementary]');const t=comp?(comp.innerText||''):'';const btns=[...document.querySelectorAll('button')].map(b=>(b.textContent||'').trim());const body=document.body.innerText||'';const limit=['mencapai batas','telah mencapai batas','batas pembuatan','daily limit','reached your limit','too many videos'].find(p=>body.toLowerCase().includes(p));const err=['Terjadi error','Tidak dapat membuat','Gagal membuat'].find(p=>body.includes(p));return JSON.stringify({bars:document.querySelectorAll('[role=progressbar]').length,sisipkan:btns.includes('Sisipkan'),badge:/\d+p • \d+:\d+/.test(t),batal:btns.includes('Batal'),limit:limit||null,err:err||null});})()"#;
+    let deadline = Instant::now() + Duration::from_secs(10 * 60);
+    loop {
+        let value = ctx
+            .eval(snapshot)
+            .map_err(|e| format!("vids_generation_failed: {e}"))?;
+        if let Some(limit) = value.get("limit").and_then(|v| v.as_str()) {
+            ctx.log(&format!("pesan batas Vids terlihat: {limit}"));
+            automation_store::mark_vids_limit(app, &ctx.account_id);
+            return Err("vids_daily_limit".to_string());
+        }
+        if let Some(err) = value.get("err").and_then(|v| v.as_str()) {
+            ctx.log(&format!("error halaman saat generate: {err}"));
+            return Err("vids_generation_failed".to_string());
+        }
+        let bars = value.get("bars").and_then(|v| v.as_u64()).unwrap_or(0);
+        let done = bars == 0
+            && (value.get("sisipkan").and_then(|v| v.as_bool()) == Some(true)
+                || value.get("badge").and_then(|v| v.as_bool()) == Some(true));
+        if done {
+            ctx.log("generate selesai (Sisipkan/lencana hasil terlihat)");
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("vids_generation_timeout".to_string());
+        }
+        sleep(10);
+    }
+}
+
+/// Sisipkan klip ke timeline bila tombolnya ada, lalu pastikan
+/// timeline memuat klip video.
+fn insert_clip(ctx: &mut Ctx) -> Result<(), String> {
+    let btn = ctx
+        .eval(&find_button_script("", "Sisipkan"))
+        .unwrap_or(serde_json::Value::Null);
+    if let Some((x, y)) = point(&btn) {
+        ctx.click(x, y, "Sisipkan", "vids_insert_failed")?;
+        sleep(3);
+    } else {
+        ctx.log("tombol Sisipkan tidak ada — klip diduga sudah di timeline");
+    }
+    let has_clip = ctx.wait_for(
+        "(()=>JSON.stringify({ok:document.querySelectorAll('video').length>0}))()",
+        15,
+        2,
+    );
+    if !has_clip {
+        return Err("vids_insert_failed".to_string());
+    }
+    ctx.log("klip terverifikasi ada di timeline");
+    Ok(())
+}
+
+/// Perbaikan orientasi potret: Ukuran video -> Potret 9:16,
+/// klik kanan klip -> "Luaskan video untuk mengisi adegan".
+/// Usaha terbaik (best effort): kegagalan dicatat, tidak
+/// menggagalkan job pada Tahap B.
+fn portrait_fix(ctx: &mut Ctx) {
+    let size_btn = ctx
+        .eval(&find_button_script("Ukuran video", ""))
+        .unwrap_or(serde_json::Value::Null);
+    match point(&size_btn) {
+        Some((x, y)) => {
+            if ctx.click(x, y, "Ukuran video", "vids_export_failed").is_ok() {
+                sleep(1);
+                let opt = ctx
+                    .eval(&find_button_script("", "Potret 9:16"))
+                    .unwrap_or(serde_json::Value::Null);
+                match point(&opt) {
+                    Some((ox, oy)) => {
+                        let _ = ctx.click(ox, oy, "Potret 9:16", "vids_export_failed");
+                        sleep(1);
+                        ctx.log("ukuran adegan dipasang Potret 9:16");
+                    }
+                    None => ctx.log("PERINGATAN: pilihan Potret 9:16 tidak ditemukan"),
+                }
+            }
+        }
+        None => ctx.log("PERINGATAN: kontrol Ukuran video tidak ditemukan"),
+    }
+    // Klik kanan klip di panggung (elemen <video> terbesar).
+    let stage = ctx.eval(
+        r#"(()=>{const vs=[...document.querySelectorAll('video')].map(v=>({v,r:v.getBoundingClientRect()})).filter(o=>o.r.width>0&&o.r.height>0);if(!vs.length)return JSON.stringify({found:false});vs.sort((a,b)=>(b.r.width*b.r.height)-(a.r.width*a.r.height));const r=vs[0].r;return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
+    );
+    if let Ok(value) = stage {
+        if let Some((x, y)) = point(&value) {
+            match clean_webview::human_right_click(ctx.account_id.clone(), x, y) {
+                Ok(()) => {
+                    sleep(1);
+                    let item = ctx
+                        .eval(&find_button_script(
+                            "Luaskan video untuk mengisi adegan",
+                            "Luaskan video untuk mengisi adegan",
+                        ))
+                        .unwrap_or(serde_json::Value::Null);
+                    match point(&item) {
+                        Some((ix, iy)) => {
+                            let _ = ctx.click(
+                                ix,
+                                iy,
+                                "Luaskan video untuk mengisi adegan",
+                                "vids_export_failed",
+                            );
+                            sleep(1);
+                            ctx.log("klip diluaskan mengisi adegan");
+                        }
+                        None => ctx.log(
+                            "PERINGATAN: menu Luaskan video tidak ditemukan sesudah klik kanan",
+                        ),
+                    }
+                }
+                Err(e) => ctx.log(&format!("PERINGATAN: klik kanan klip gagal: {e}")),
+            }
+        }
+    }
+}
+
+/// Ekspor MP4: File -> Download -> Video MP4 (.mp4), tunggu
+/// berkas baru mendarat di folder hasil dan ukurannya stabil,
+/// lalu ganti namanya menjadi vids-<8 id job>.mp4.
+fn export_mp4(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
+    let dir = automation_store::downloads_dir(app);
+    let before: HashSet<String> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| {
+                    e.path()
+                        .extension()
+                        .map(|ext| ext.eq_ignore_ascii_case("mp4"))
+                        .unwrap_or(false)
+                })
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let file_btn = ctx
+        .eval(&find_button_script("", "File"))
+        .unwrap_or(serde_json::Value::Null);
+    let (fx, fy) = point(&file_btn).ok_or_else(|| "vids_export_failed".to_string())?;
+    ctx.click(fx, fy, "menu File", "vids_export_failed")?;
+    sleep(1);
+    let dl = ctx
+        .eval(
+            r#"(()=>{const items=[...document.querySelectorAll('[role=menuitem]')];const el=items.find(e=>(e.textContent||'').trim().startsWith('Download'));if(!el)return JSON.stringify({found:false});const r=el.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
+        )
+        .unwrap_or(serde_json::Value::Null);
+    let (dx, dy) = point(&dl).ok_or_else(|| "vids_export_failed".to_string())?;
+    ctx.click(dx, dy, "menu Download", "vids_export_failed")?;
+    sleep(1);
+    let mp4 = ctx
+        .eval(&find_button_script("", "Video MP4 (.mp4)"))
+        .unwrap_or(serde_json::Value::Null);
+    // menuitem bukan <button>: cari ulang khusus menuitem bila gagal.
+    let mp4 = if point(&mp4).is_some() {
+        mp4
+    } else {
+        ctx.eval(
+            r#"(()=>{const items=[...document.querySelectorAll('[role=menuitem]')];const el=items.find(e=>(e.textContent||'').trim()==='Video MP4 (.mp4)');if(!el)return JSON.stringify({found:false});const r=el.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
+        )
+        .unwrap_or(serde_json::Value::Null)
+    };
+    let (mx, my) = point(&mp4).ok_or_else(|| "vids_export_failed".to_string())?;
+    ctx.click(mx, my, "Video MP4 (.mp4)", "vids_export_failed")?;
+    ctx.log("ekspor MP4 diminta, menunggu berkas di folder hasil");
+
+    let deadline = Instant::now() + Duration::from_secs(3 * 60);
+    let mut candidate: Option<(PathBufLike, u64)> = None;
+    loop {
+        // Berkas MP4 baru yang belum ada sebelum ekspor.
+        let mut found: Option<(std::path::PathBuf, u64)> = None;
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_mp4 = path
+                    .extension()
+                    .map(|ext| ext.eq_ignore_ascii_case("mp4"))
+                    .unwrap_or(false);
+                if !is_mp4 {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if before.contains(&name) {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                found = Some((path, size));
+                break;
+            }
+        }
+        if let Some((path, size)) = found {
+            match &candidate {
+                Some((prev_path, prev_size)) if *prev_path == path && *prev_size == size && size > 0 => {
+                    // Ukuran stabil dua pindaian berurutan: unduhan tuntas.
+                    let short: String = job.id.chars().take(8).collect();
+                    let mut target = dir.join(format!("vids-{short}.mp4"));
+                    let mut n = 2;
+                    while target.exists() {
+                        target = dir.join(format!("vids-{short}-{n}.mp4"));
+                        n += 1;
+                    }
+                    match std::fs::rename(&path, &target) {
+                        Ok(()) => {
+                            ctx.log(&format!(
+                                "berkas hasil: {} ({} byte)",
+                                target.file_name().unwrap_or_default().to_string_lossy(),
+                                size
+                            ));
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            ctx.log(&format!(
+                                "PERINGATAN: gagal mengganti nama hasil ({e}); berkas asli tetap di folder hasil"
+                            ));
+                            return Ok(());
+                        }
+                    }
+                }
+                _ => {
+                    candidate = Some((path, size));
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("vids_export_failed".to_string());
+        }
+        sleep(3);
+    }
+}
+
+/// Penanda tipe agar petunjuk kandidat terbaca jelas.
+type PathBufLike = std::path::PathBuf;
