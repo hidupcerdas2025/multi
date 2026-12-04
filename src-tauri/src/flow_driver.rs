@@ -620,12 +620,14 @@ fn apply_settings(ctx: &mut Ctx, job: &Job, params: &Params) -> Result<(), Strin
         pick_radio(ctx, "Bahan", "sub-mode Bahan")?;
     }
     pick_model(ctx, &params.model)?;
-    let ratio_part = match params.ratio.as_str() {
-        "9:16" => "Potret".to_string(),
-        "16:9" => "Lanskap".to_string(),
-        other => other.to_string(),
-    };
-    pick_radio(ctx, &ratio_part, &format!("rasio {}", params.ratio))?;
+    // Radio rasio berteks rasio itu sendiri ("9:16"/"16:9",
+    // terbukti dari dump panel live 2026-12-04 21:57) — sama
+    // seperti flow_script; JANGAN petakan ke Potret/Lanskap
+    // (itu label Google Vids, bukan Flow — kesalahan uji
+    // pertama driver di Gisanvutin).
+    if !params.ratio.is_empty() {
+        pick_radio(ctx, &params.ratio, &format!("rasio {}", params.ratio))?;
+    }
     if !params.resolution.is_empty() {
         pick_radio(ctx, &params.resolution, &format!("resolusi {}", params.resolution))?;
     }
