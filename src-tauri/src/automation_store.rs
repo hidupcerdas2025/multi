@@ -77,6 +77,14 @@ pub struct AutomationSettings {
     /// nilai ini — bukan ke 100%.
     #[serde(default = "default_page_zoom")]
     pub page_zoom: f64,
+    /// Mesin eksekusi job Flow mode video: "script" (bawaan,
+    /// flow_script tersuntik seperti biasa) atau "driver"
+    /// (flow_driver Rust di atas primitif CDP akun wry —
+    /// klik/paste/upload tepercaya, eval hanya membaca).
+    /// Diperkenalkan Tahap B driver Flow 2026-12-04; bawaan
+    /// tetap skrip sampai uji hidup Tahap C lulus.
+    #[serde(default = "default_flow_engine")]
+    pub flow_engine: String,
     // Tempo & batas aman (mitigasi blokir "aktivitas tidak biasa").
     #[serde(default = "default_gap_min")]
     pub gap_min_secs: u64,
@@ -155,6 +163,10 @@ fn default_page_zoom() -> f64 {
     1.0
 }
 
+fn default_flow_engine() -> String {
+    "script".to_string()
+}
+
 impl Default for AutomationSettings {
     fn default() -> Self {
         Self {
@@ -175,6 +187,7 @@ impl Default for AutomationSettings {
             vids_resolution: default_vids_resolution(),
             vids_daily_cap: default_daily_cap(),
             page_zoom: default_page_zoom(),
+            flow_engine: default_flow_engine(),
             gap_min_secs: default_gap_min(),
             gap_max_secs: default_gap_max(),
             daily_cap: default_daily_cap(),

@@ -612,68 +612,6 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         };
     }
 
-    // Penjawab dialog berkas akun wry (Tahap B Flow Driver,
-    // 2026-12-04): POST /accounts/{id}/filechooser dengan body
-    // {"files": ["D:\\path\\file.png"]} menyalakan pencegatan
-    // dialog berkas CDP — klik pemilih berkas berikutnya pada
-    // akun itu dijawab langsung dengan berkas ini dan dialog
-    // Windows TIDAK tampil. Body {"files": []} membatalkan
-    // penyiapan. Hanya akun wry (mesin bersih memakai upload CDP
-    // langsung dan tidak membuka dialog).
-    if method == tiny_http::Method::Post
-        && path.starts_with("/accounts/")
-        && path.ends_with("/filechooser")
-    {
-        let account_id = path
-            .trim_start_matches("/accounts/")
-            .trim_end_matches("/filechooser")
-            .to_string();
-        if account_id.is_empty() || account_id.contains('/') {
-            return error_response(404, "account_not_found");
-        }
-        if !is_licensed(app) {
-            return error_response(403, "license_inactive");
-        }
-        if !automation_unlocked(app) {
-            return error_response(403, "automation_locked_trial");
-        }
-        if clean_route(app, &account_id).is_some() {
-            return error_response(400, "filechooser_unsupported_engine");
-        }
-        let parsed: serde_json::Value = match serde_json::from_str(&body) {
-            Ok(value) => value,
-            Err(_) => return error_response(400, "invalid_json"),
-        };
-        let files: Vec<String> = match parsed.get("files").and_then(|value| value.as_array()) {
-            Some(items) => items
-                .iter()
-                .filter_map(|item| item.as_str().map(|text| text.to_string()))
-                .collect(),
-            None => Vec::new(),
-        };
-        if files.is_empty() {
-            return match crate::wry_cdp::disarm_file_chooser(app, account_id.clone()) {
-                Ok(()) => json_response(
-                    200,
-                    serde_json::json!({ "status": "disarmed", "account_id": account_id }),
-                ),
-                Err(error) => error_response(500, &error),
-            };
-        }
-        let count = files.len();
-        return match crate::wry_cdp::arm_file_chooser(app, account_id.clone(), files) {
-            Ok(()) => json_response(
-                200,
-                serde_json::json!({
-                    "status": "armed",
-                    "account_id": account_id,
-                    "count": count
-                }),
-            ),
-            Err(error) => error_response(500, &error),
-        };
-    }
-
     // Laporan peringatan akun dari flow_script.js (Tahap 5 bagian
     // 2b-3): skrip mendeteksi teks peringatan Flow sesudah generate
     // dan melapor ke sini; akun langsung dikarantina agar job

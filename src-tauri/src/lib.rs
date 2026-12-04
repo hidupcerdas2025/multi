@@ -10,6 +10,7 @@ mod wry_cdp;
 mod api_server;
 mod jobs;
 mod vids_driver;
+mod flow_driver;
 mod automation_store;
 
 async fn run_on_ui_thread<F, T>(app: &tauri::AppHandle, operation: F) -> Result<T, String>

@@ -275,7 +275,7 @@ fn is_licensed(app: &AppHandle) -> bool {
 /// Buka akun job di WebView lewat main thread — pola channel yang
 /// sama persis dengan open_account_on_main_thread di api_server.rs
 /// (cek lisensi + verifikasi akun ada dulu).
-fn open_account_on_main_thread(app: &AppHandle, account_id: &str) -> Result<(), String> {
+pub fn open_account_on_main_thread(app: &AppHandle, account_id: &str) -> Result<(), String> {
     if !is_licensed(app) {
         return Err("license_inactive".to_string());
     }
@@ -422,6 +422,23 @@ fn process_job(app: &AppHandle, job: &mut Job) {
         }
         return;
     }
+    // Cabang driver Flow (Tahap B, 2026-12-04): setelan panel
+    // flow_engine = "driver" menjalankan job video lewat
+    // flow_driver (primitif CDP tepercaya) alih-alih menyuntik
+    // flow_script. Cakupan driver v1: assets_to_video dan
+    // text_to_video; mode lain tetap lewat skrip di bawah.
+    // Driver membuka akunnya sendiri dan menandai stage flow_*.
+    if crate::automation_store::load_settings(app).flow_engine == "driver"
+        && (job.mode == "assets_to_video" || job.mode == "text_to_video")
+    {
+        mark(app, job, "running", "flow_opening", None);
+        match crate::flow_driver::run(app, job) {
+            Ok(()) => mark(app, job, "done", "page_done", None),
+            Err(code) => mark(app, job, "failed", "page_failed", Some(code)),
+        }
+        return;
+    }
+
     // Tahap 1: buka akun job.
     mark(app, job, "running", "opening_account", None);
     if let Err(error) = open_account_on_main_thread(app, &job.account_id) {

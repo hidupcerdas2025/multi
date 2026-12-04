@@ -1603,6 +1603,7 @@ interface AutomationSettings {
   gap_max_secs: number
   daily_cap: number
   page_zoom: number
+  flow_engine: string
   wait_for_completion: boolean
   auto_download: boolean
   save_job_log: boolean
@@ -2289,6 +2290,17 @@ function AutomationPage() {
             berguna bila aplikasi sering dipakai setengah layar. Berlaku
             untuk akun yang dibuka sesudahnya. Driver Vids dapat menurunkan
             zoom sementara selama job, lalu memulihkannya ke angka ini.
+          </p>
+          <label style={AUTO_LABEL_STYLE}>Mesin job Flow (video)</label>
+          <select value={settings.flow_engine ?? "script"} onChange={(e) => upd({ flow_engine: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option value="script">Skrip (bawaan, terbukti)</option>
+            <option value="driver">Driver (klik & paste menyerupai manual)</option>
+          </select>
+          <p style={{ marginTop: "6px" }}>
+            Driver menjalankan job assets_to_video dan text_to_video
+            dengan klik, paste, dan upload tepercaya dari sisi aplikasi
+            (tanpa skrip yang disuntik ke halaman Flow). Mode lain tetap
+            memakai skrip. Berlaku untuk job yang dibuat sesudahnya.
           </p>
           <label style={{ display: "flex", gap: "10px", alignItems: "center", marginTop: "14px" }}>
             <input
