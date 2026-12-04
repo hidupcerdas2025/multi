@@ -112,7 +112,7 @@ impl Ctx {
     /// mengembalikan JSON.stringify(...); uraikan dua lapis
     /// seperti Ctx driver Vids.
     fn eval(&self, script: &str) -> Result<serde_json::Value, String> {
-        let raw = wry_cdp::eval_value(self.app.clone(), self.account_id.clone(), script.to_string())?;
+        let raw = wry_cdp::eval_value(&self.app, self.account_id.clone(), script.to_string())?;
         let first: serde_json::Value =
             serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
         if let Some(inner_text) = first.as_str() {
@@ -131,7 +131,7 @@ impl Ctx {
 
     fn click(&mut self, x: f64, y: f64, what: &str, err: &str) -> Result<(), String> {
         self.log(&format!("klik {what} di ({x:.0},{y:.0})"));
-        wry_cdp::human_click(self.app.clone(), self.account_id.clone(), x, y)
+        wry_cdp::human_click(&self.app, self.account_id.clone(), x, y)
             .map_err(|e| format!("{err}: {e}"))
     }
 
@@ -156,7 +156,7 @@ impl Ctx {
     /// Paste teks asli (clipboard + Ctrl+V CDP) ke elemen yang
     /// sedang fokus.
     fn paste(&mut self, text: &str, err: &str) -> Result<(), String> {
-        wry_cdp::paste_text(self.app.clone(), self.account_id.clone(), text.to_string())
+        wry_cdp::paste_text(&self.app, self.account_id.clone(), text.to_string())
             .map_err(|e| format!("{err}: {e}"))
     }
 }
@@ -927,7 +927,7 @@ fn upload_one(ctx: &mut Ctx, name: &str, path: &str) -> Result<String, String> {
         return Err("flow_upload_failed: input file tidak muncul sesudah Upload media".to_string());
     }
     wry_cdp::upload_files(
-        ctx.app.clone(),
+        &ctx.app,
         ctx.account_id.clone(),
         vec![path.to_string()],
         None,
