@@ -247,6 +247,12 @@ pub fn save_automation_settings<R: Runtime>(
     )
     .map_err(|e| e.to_string())?;
     fs::rename(tmp_file, file).map_err(|e| e.to_string())?;
+    // Live-apply zoom: halaman akun yang sedang terbuka langsung
+    // menyesuaikan dengan angka baru tanpa buka ulang
+    // (permintaan user 2026-12-04).
+    let zoom = settings.page_zoom.clamp(0.5, 1.5);
+    crate::webview_manager::apply_page_zoom(&app, zoom);
+    crate::clean_webview::apply_zoom_to_open(zoom);
     Ok(())
 }
 
