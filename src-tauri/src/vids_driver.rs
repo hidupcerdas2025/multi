@@ -515,18 +515,54 @@ fn upload_files(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String>
     for (index, name) in job.files.iter().enumerate() {
         let path = input_dir.join(name);
         let path_str = path.to_string_lossy().to_string();
-        clean_webview::upload_files(ctx.account_id.clone(), vec![path_str], None)
-            .map_err(|e| format!("vids_upload_failed: {e}"))?;
-        ctx.log(&format!("berkas {} terpasang, menunggu penghitung", index + 1));
         let want = index + 1;
         // Bukti terpasang: penghitung "N/3 dipilih" ATAU chip
         // GambarN di kolom prompt (pada berkas terakhir sheet
-        // menutup sendiri dan teks penghitung hilang — terbukti
-        // Tahap C).
+        // menutup sendiri dan teks penghitung hilang).
         let counter_script = format!(
             r#"(()=>{{const t=document.body.innerText||'';const m=t.match(/(\d)\/3 dipilih/);return JSON.stringify({{ok:(!!m&&parseInt(m[1])>={want})||t.includes('Gambar{want}')}});}})()"#
         );
-        if !ctx.wait_for(&counter_script, 30, 2) {
+        // Unggah + verifikasi sebagai satu kesatuan yang dicoba
+        // ulang sampai 3x: setFileInputFiles bisa "berhasil" di
+        // atas node input sesaat yang sedang diganti React
+        // sesudah berkas sebelumnya menempel (terbukti Tahap C
+        // run 3: berkas 1-2 masuk, berkas 3 tidak menempel walau
+        // upload tidak error; upload manual beberapa detik
+        // kemudian langsung masuk).
+        let mut attached = false;
+        for attempt in 1..=3 {
+            clean_webview::upload_files(
+                ctx.account_id.clone(),
+                vec![path_str.clone()],
+                None,
+            )
+            .map_err(|e| format!("vids_upload_failed: {e}"))?;
+            ctx.log(&format!(
+                "berkas {want} dikirim (percobaan {attempt}), menunggu verifikasi"
+            ));
+            if ctx.wait_for(&counter_script, 10, 1) {
+                attached = true;
+                break;
+            }
+            if attempt < 3 && !ctx.wait_for(input_probe, 2, 1) {
+                // Sheet tertutup sebelum berkas menempel — buka lagi.
+                if let Ok(add) = ctx.eval(&find_button_script(
+                    "Tambahkan avatar atau bahan",
+                    "",
+                )) {
+                    if let Some((x, y)) = point(&add) {
+                        let _ = ctx.click(
+                            x,
+                            y,
+                            "Tambahkan avatar atau bahan",
+                            "vids_upload_failed",
+                        );
+                        sleep(2);
+                    }
+                }
+            }
+        }
+        if !attached {
             return Err("vids_upload_failed".to_string());
         }
         ctx.log(&format!("bahan {want} terverifikasi terpasang"));
