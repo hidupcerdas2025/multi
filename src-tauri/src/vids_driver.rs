@@ -20,6 +20,18 @@
 //   - sinyal progres = 1 progressbar + teks "Wujudkan visi Anda"
 //     + persen + tombol "Batal"; sinyal selesai = progressbar
 //     hilang + tombol "Sisipkan" / lencana "720p • 0:03" muncul.
+//   - ukuran adegan diatur dari LAYAR SAMBUTAN proyek baru:
+//     klik pilihan rasio ("Potret"/"Lanskap") SEBELUM kartu
+//     "Buat video AI"; pilihan berlaku saat masuk editor dan
+//     diverifikasi lewat menuitemradio "Potret 9:16" dsb.
+//     (aria-checked) — terbukti live 2026-12-04 sore, tanpa
+//     perlu menu hover "Ukuran video".
+//   - kuota Vids berbasis DETIK: durasi maks yang bisa dipilih
+//     = sisa kuota hari itu; melampaui sisa ditolak halaman
+//     dengan tooltip "Melebihi sisa kuota Anda" (teksnya ada
+//     di DOM). Akun gratis terukur 60 dtk/hari (2026-12-04).
+//   - klip hasil generate TERIKAT SESI: ekspor harus di sesi
+//     yang sama dengan generate; driver memang satu sesi.
 //   - aria-label kolom prompt berganti sesudah ada bahan
 //     ("Deskripsikan video Anda..." -> "Tentukan cara Anda...").
 //
@@ -271,7 +283,7 @@ fn run_steps(
     fit_zoom(ctx, settings.page_zoom.clamp(0.5, 1.5));
 
     set_stage(app, job, "vids_new_project");
-    new_project(ctx)?;
+    new_project(ctx, aspect_word)?;
 
     set_stage(app, job, "vids_panel");
     open_panel(ctx)?;
@@ -285,7 +297,7 @@ fn run_steps(
     fill_prompt(job, ctx)?;
 
     set_stage(app, job, "vids_settings");
-    apply_settings(duration, aspect_word, resolution, ctx)?;
+    apply_settings(app, duration, aspect_word, resolution, ctx)?;
 
     set_stage(app, job, "vids_generating");
     start_generation(app, ctx)?;
@@ -294,12 +306,10 @@ fn run_steps(
     set_stage(app, job, "vids_insert");
     insert_clip(ctx)?;
 
-    // Perbaikan orientasi potret paling baik diusahakan, tidak
-    // menggagalkan job pada Tahap B (kontrolnya baru terpetakan
-    // di Chrome; verifikasi visual di Tahap C).
-    if aspect_word == "Potret" {
-        portrait_fix(ctx);
-    }
+    // Ukuran adegan sudah dipasang + diverifikasi di
+    // new_project lewat pilihan rasio layar sambutan, jadi
+    // klip masuk ke adegan yang rasionya sama — tidak ada
+    // langkah perbaikan orientasi sesudah sisipkan.
 
     set_stage(app, job, "vids_export");
     export_mp4(app, job, ctx)?;
@@ -362,8 +372,11 @@ fn open_account(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String>
 
 /// Buat proyek baru dari beranda Vids (keputusan rancangan:
 /// proyek baru per job). Bila akun terbuka di editor proyek
-/// lama, kembali dulu ke beranda.
-fn new_project(ctx: &mut Ctx) -> Result<(), String> {
+/// lama, kembali dulu ke beranda. Di layar sambutan, pilihan
+/// rasio job diklik SEBELUM kartu "Buat video AI" — pilihan
+/// itu mengatur ukuran adegan proyek (terbukti live
+/// 2026-12-04) dan diverifikasi dari radio menu File.
+fn new_project(ctx: &mut Ctx, aspect_word: &str) -> Result<(), String> {
     let href = ctx
         .eval("location.href")
         .ok()
@@ -414,6 +427,46 @@ fn new_project(ctx: &mut Ctx) -> Result<(), String> {
     }
     ctx.log("proyek baru terbuka di editor");
     sleep(2);
+    // Layar sambutan: klik pilihan rasio job dulu, baru kartu
+    // "Buat video AI". Bacaan radio sebelum masuk editor masih
+    // nilai lama (pilihan belum teraplikasi) — urutan ini yang
+    // terbukti; verifikasi dilakukan sesudah masuk.
+    let card_script = r#"(()=>{const els=[...document.querySelectorAll('div,button,a,[role=button]')].filter(e=>(e.textContent||'').trim()==='Buat video AI');const vis=els.map(e=>({e,r:e.getBoundingClientRect()})).filter(o=>o.r.width>0&&o.r.height>0);if(!vis.length)return JSON.stringify({found:false});vis.sort((a,b)=>(a.r.width*a.r.height)-(b.r.width*b.r.height));const r=vis[0].r;return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#;
+    if let Ok(card) = ctx.eval(card_script) {
+        if let Some((cx, cy)) = point(&card) {
+            let ratio_script = format!(
+                r#"(()=>{{const els=[...document.querySelectorAll('div,button,a,[role=button],[role=radio]')].filter(e=>(e.textContent||'').trim()==={});const vis=els.map(e=>({{e,r:e.getBoundingClientRect()}})).filter(o=>o.r.width>0&&o.r.height>0);if(!vis.length)return JSON.stringify({{found:false}});vis.sort((a,b)=>(a.r.width*a.r.height)-(b.r.width*b.r.height));const r=vis[0].r;return JSON.stringify({{found:true,x:r.x+r.width/2,y:r.y+r.height/2}});}})()"#,
+                serde_json::json!(aspect_word)
+            );
+            if let Ok(ratio) = ctx.eval(&ratio_script) {
+                if let Some((rx, ry)) = point(&ratio) {
+                    ctx.click(rx, ry, "pilihan rasio layar sambutan", "vids_settings_mismatch")?;
+                    sleep(1);
+                }
+            }
+            ctx.click(cx, cy, "kartu Buat video AI", "vids_panel_not_found")?;
+            sleep(3);
+        }
+    }
+    // Verifikasi ukuran adegan dari radio menu (tersembunyi di
+    // DOM, terbaca tanpa membuka menu): "Potret 9:16" /
+    // "Lanskap 16:9" harus aria-checked=true.
+    let scene_label = if aspect_word == "Potret" {
+        "Potret 9:16"
+    } else {
+        "Lanskap 16:9"
+    };
+    let scene_script = format!(
+        r#"(()=>{{const el=[...document.querySelectorAll('[role=menuitemradio]')].find(e=>(e.textContent||'').trim()==={});return JSON.stringify({{ok:!!el&&el.getAttribute('aria-checked')==='true'}});}})()"#,
+        serde_json::json!(scene_label)
+    );
+    if !ctx.wait_for(&scene_script, 12, 2) {
+        ctx.log(&format!(
+            "ukuran adegan tidak terverifikasi sebagai {scene_label}"
+        ));
+        return Err("vids_settings_mismatch".to_string());
+    }
+    ctx.log(&format!("ukuran adegan terverifikasi: {scene_label}"));
     Ok(())
 }
 
@@ -633,6 +686,7 @@ fn summary_matches(summary: &str, duration: u32, aspect_word: &str, resolution: 
 /// Terapkan durasi/aspek/resolusi lewat popup "Setelan
 /// pembuatan", lalu baca balik ringasannya sebagai verifikasi.
 fn apply_settings(
+    app: &AppHandle,
     duration: u32,
     aspect_word: &str,
     resolution: &str,
@@ -652,7 +706,9 @@ fn apply_settings(
     sleep(1);
 
     // --- Durasi: klik tepi slider selangkah demi selangkah. ---
-    let slider_probe = r#"(()=>{const s=document.querySelector('[role=slider][aria-label="Durasi video"]');if(!s)return JSON.stringify({found:false});const r=s.getBoundingClientRect();return JSON.stringify({found:true,v:parseInt(s.value),x:r.x,w:r.width,y:r.y+r.height/2});})()"#;
+    // Pencari terbukti live 2026-12-04: input[type=range] polos
+    // (selektor role/aria-label tidak mengenai elemen ini).
+    let slider_probe = r#"(()=>{const s=document.querySelector('input[type=range]');if(!s)return JSON.stringify({found:false});const r=s.getBoundingClientRect();let v=parseInt(s.value);if(isNaN(v)){const m=(s.getAttribute('aria-valuetext')||'').match(/\d+/);v=m?parseInt(m[0]):0;}return JSON.stringify({found:true,v:v,x:r.x,w:r.width,y:r.y+r.height/2});})()"#;
     let mut current: Option<u32> = None;
     for _ in 0..20 {
         let probe = ctx
@@ -674,13 +730,30 @@ fn apply_settings(
         std::thread::sleep(Duration::from_millis(350));
     }
     if current != Some(duration) {
+        // Slider menolak naik bisa berarti sisa kuota detik
+        // akun tidak cukup untuk durasi job: halaman menaruh
+        // teks tooltip "Melebihi sisa kuota Anda" di DOM
+        // (tertangkap live 2026-12-04). Bedakan dari kegagalan
+        // setelan biasa agar job berhenti sebagai kena batas.
+        let quota = ctx.eval(
+            r#"(()=>{const els=document.querySelectorAll('[role=tooltip],[title],[aria-label]');for(const e of els){const s=((e.getAttribute&&e.getAttribute('title'))||'')+' '+((e.getAttribute&&e.getAttribute('aria-label'))||'')+' '+(e.textContent||'');if(s.includes('Melebihi sisa kuota'))return JSON.stringify({ok:true});}return JSON.stringify({ok:false});})()"#,
+        );
+        if let Ok(value) = quota {
+            if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                ctx.log("tooltip kuota terlihat: Melebihi sisa kuota Anda");
+                automation_store::mark_vids_limit(app, &ctx.account_id);
+                return Err("vids_daily_limit".to_string());
+            }
+        }
         return Err("vids_settings_mismatch".to_string());
     }
     ctx.log(&format!("slider durasi terpasang {duration} dtk"));
 
     // --- Aspek: radio bernama persis "Potret"/"Lanskap". ---
+    // Radio aspek TIDAK ber-aria-label (nama di textContent) —
+    // pencari teks persis ini yang terbukti live 2026-12-04.
     let aspect_script = format!(
-        r#"(()=>{{const word={};const els=[...document.querySelectorAll('[role=radio],input[type=radio]')];const el=els.find(e=>(e.getAttribute('aria-label')||'')===word);if(!el)return JSON.stringify({{found:false}});const r=el.getBoundingClientRect();return JSON.stringify({{found:true,x:r.x+r.width/2,y:r.y+r.height/2,checked:el.getAttribute('aria-checked')==='true'||el.checked===true}});}})()"#,
+        r#"(()=>{{const word={};const els=[...document.querySelectorAll('[role=radio],label')];const el=els.find(e=>(e.textContent||'').trim()===word&&e.getBoundingClientRect().width>0);if(!el)return JSON.stringify({{found:false}});const r=el.getBoundingClientRect();const inp=el.querySelector('input[type=radio]');return JSON.stringify({{found:true,x:r.x+r.width/2,y:r.y+r.height/2,checked:el.getAttribute('aria-checked')==='true'||(inp?inp.checked:false)}});}})()"#,
         serde_json::json!(aspect_word)
     );
     let aspect = ctx
@@ -800,7 +873,7 @@ fn start_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
 /// lencana hasil muncul. Pesan batas dan error halaman dipetakan
 /// ke kode errornya.
 fn wait_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
-    let snapshot = r#"(()=>{const comp=document.querySelector('[role=complementary]');const t=comp?(comp.innerText||''):'';const btns=[...document.querySelectorAll('button')].map(b=>(b.textContent||'').trim());const body=document.body.innerText||'';const limit=['mencapai batas','telah mencapai batas','batas pembuatan','daily limit','reached your limit','too many videos'].find(p=>body.toLowerCase().includes(p));const err=['Terjadi error','Tidak dapat membuat','Gagal membuat'].find(p=>body.includes(p));return JSON.stringify({bars:document.querySelectorAll('[role=progressbar]').length,sisipkan:btns.includes('Sisipkan'),badge:/\d+p • \d+:\d+/.test(t),batal:btns.includes('Batal'),limit:limit||null,err:err||null});})()"#;
+    let snapshot = r#"(()=>{const comp=document.querySelector('[role=complementary]');const t=comp?(comp.innerText||''):'';const btns=[...document.querySelectorAll('button')].map(b=>(b.textContent||'').trim());const body=document.body.innerText||'';const limit=['mencapai batas','telah mencapai batas','batas pembuatan','melebihi sisa kuota','daily limit','reached your limit','too many videos'].find(p=>body.toLowerCase().includes(p));const err=['Terjadi error','Tidak dapat membuat','Gagal membuat'].find(p=>body.includes(p));return JSON.stringify({bars:document.querySelectorAll('[role=progressbar]').length,sisipkan:btns.includes('Sisipkan'),badge:/\d+p • \d+:\d+/.test(t),batal:btns.includes('Batal'),limit:limit||null,err:err||null});})()"#;
     let deadline = Instant::now() + Duration::from_secs(10 * 60);
     loop {
         let value = ctx
@@ -858,70 +931,6 @@ fn insert_clip(ctx: &mut Ctx) -> Result<(), String> {
     }
     ctx.log("klip terverifikasi ada di timeline");
     Ok(())
-}
-
-/// Perbaikan orientasi potret: Ukuran video -> Potret 9:16,
-/// klik kanan klip -> "Luaskan video untuk mengisi adegan".
-/// Usaha terbaik (best effort): kegagalan dicatat, tidak
-/// menggagalkan job pada Tahap B.
-fn portrait_fix(ctx: &mut Ctx) {
-    let size_btn = ctx
-        .eval(&find_button_script("Ukuran video", ""))
-        .unwrap_or(serde_json::Value::Null);
-    match point(&size_btn) {
-        Some((x, y)) => {
-            if ctx.click(x, y, "Ukuran video", "vids_export_failed").is_ok() {
-                sleep(1);
-                let opt = ctx
-                    .eval(&find_button_script("", "Potret 9:16"))
-                    .unwrap_or(serde_json::Value::Null);
-                match point(&opt) {
-                    Some((ox, oy)) => {
-                        let _ = ctx.click(ox, oy, "Potret 9:16", "vids_export_failed");
-                        sleep(1);
-                        ctx.log("ukuran adegan dipasang Potret 9:16");
-                    }
-                    None => ctx.log("PERINGATAN: pilihan Potret 9:16 tidak ditemukan"),
-                }
-            }
-        }
-        None => ctx.log("PERINGATAN: kontrol Ukuran video tidak ditemukan"),
-    }
-    // Klik kanan klip di panggung (elemen <video> terbesar).
-    let stage = ctx.eval(
-        r#"(()=>{const vs=[...document.querySelectorAll('video')].map(v=>({v,r:v.getBoundingClientRect()})).filter(o=>o.r.width>0&&o.r.height>0);if(!vs.length)return JSON.stringify({found:false});vs.sort((a,b)=>(b.r.width*b.r.height)-(a.r.width*a.r.height));const r=vs[0].r;return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
-    );
-    if let Ok(value) = stage {
-        if let Some((x, y)) = point(&value) {
-            match clean_webview::human_right_click(ctx.account_id.clone(), x, y) {
-                Ok(()) => {
-                    sleep(1);
-                    let item = ctx
-                        .eval(&find_button_script(
-                            "Luaskan video untuk mengisi adegan",
-                            "Luaskan video untuk mengisi adegan",
-                        ))
-                        .unwrap_or(serde_json::Value::Null);
-                    match point(&item) {
-                        Some((ix, iy)) => {
-                            let _ = ctx.click(
-                                ix,
-                                iy,
-                                "Luaskan video untuk mengisi adegan",
-                                "vids_export_failed",
-                            );
-                            sleep(1);
-                            ctx.log("klip diluaskan mengisi adegan");
-                        }
-                        None => ctx.log(
-                            "PERINGATAN: menu Luaskan video tidak ditemukan sesudah klik kanan",
-                        ),
-                    }
-                }
-                Err(e) => ctx.log(&format!("PERINGATAN: klik kanan klip gagal: {e}")),
-            }
-        }
-    }
 }
 
 /// Ekspor MP4: File -> Download -> Video MP4 (.mp4), tunggu
