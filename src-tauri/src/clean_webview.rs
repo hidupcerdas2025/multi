@@ -217,6 +217,16 @@ pub fn set_zoom(_account_id: String, _zoom: f64) -> Result<(), String> {
     Err("Jendela bersih hanya tersedia di Windows".to_string())
 }
 
+/// Terapkan zoom ke semua jendela bersih yang sedang terbuka
+/// (live-apply saat setelan disimpan dari panel).
+#[cfg(windows)]
+pub fn apply_zoom_to_open(zoom: f64) {
+    imp::apply_zoom_to_open(zoom)
+}
+
+#[cfg(not(windows))]
+pub fn apply_zoom_to_open(_zoom: f64) {}
+
 /// Tempel menyerupai manual (Tahap 3): teks dipasang ke clipboard
 /// Windows lalu Ctrl+V dikirim sebagai kejadian tombol CDP,
 /// sehingga halaman menerima kejadian paste asli berisi teks itu.
@@ -563,6 +573,19 @@ mod imp {
             .map_err(|_| "set zoom timed out".to_string())?
     }
 
+    pub fn apply_zoom_to_open(zoom: f64) {
+        let ids: Vec<String> = match OPEN_ACCOUNTS.lock() {
+            Ok(guard) => guard
+                .as_ref()
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        for id in ids {
+            let _ = set_zoom(id, zoom);
+        }
+    }
+
     pub fn paste_text(account_id: String, text: String) -> Result<(), String> {
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         send_cmd(Cmd::Paste {
@@ -849,7 +872,7 @@ mod imp {
                 reply,
             } => {
                 let result = match state.accounts.get(&account_id) {
-                    Some(acc) => unsafe { acc.controller.put_ZoomFactor(zoom) }
+                    Some(acc) => unsafe { acc.controller.ZoomFactor(zoom) }
                         .map_err(|error| error.to_string()),
                     None => Err("jendela bersih tidak ditemukan".to_string()),
                 };
@@ -932,7 +955,7 @@ mod imp {
                 let _ = acc.controller.MoveFocus(
                     COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
                 );
-                let _ = acc.controller.put_ZoomFactor(zoom);
+                let _ = acc.controller.ZoomFactor(zoom);
                 if url_changed {
                     if let Ok(core) = acc.controller.CoreWebView2() {
                         let wide: Vec<u16> =
@@ -1072,7 +1095,7 @@ mod imp {
         );
         if let Some(acc) = state.accounts.get(&account_id) {
             unsafe {
-                let _ = acc.controller.put_ZoomFactor(zoom);
+                let _ = acc.controller.ZoomFactor(zoom);
             }
         }
         state.visible = Some(account_id);
