@@ -15,6 +15,14 @@
 //   POST /accounts/{id}/open   -> wajib token + lisensi aktif
 //   POST /accounts/{id}/eval   -> wajib token + lisensi aktif (Tahap 2)
 //   POST /accounts/{id}/click  -> wajib token + lisensi aktif (klik terpercaya via CDP)
+//   POST /accounts/{id}/paste  -> wajib token + lisensi aktif (Tahap 3, akun bersih:
+//                                 clipboard Windows + Ctrl+V CDP; menyerupai tempel manual)
+//   POST /accounts/{id}/upload -> wajib token + lisensi aktif (Tahap 3, akun bersih:
+//                                 pasang berkas ke input[type=file] via CDP DOM)
+//   Akun mesin bersih (engine "clean") diarahkan ke jendela WebView2
+//   bersih untuk open/eval/click; eval pada akun bersih MEMULANGKAN
+//   nilai balik skrip pada field "result", dan kliknya menyerupai
+//   manual (lintasan mouse + jeda).
 //   POST /jobs                 -> wajib token + lisensi aktif (Tahap 3)
 //   GET  /jobs                 -> wajib token (Tahap 3)
 //   GET  /jobs/{id}            -> wajib token (Tahap 3)
@@ -29,11 +37,12 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use tauri::path::BaseDirectory;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use base64::Engine as _;
 
 use crate::account_store;
+use crate::clean_webview;
 use crate::jobs;
 use crate::license_store;
 use crate::webview_manager;
@@ -206,6 +215,60 @@ fn click_on_main_thread(
         .map_err(|_| "WebView operation timed out".to_string())?
 }
 
+/// Akun ini memakai mesin bersih? Mengembalikan catatannya bila
+/// iya. Field engine eksplisit menang; URL keluarga Docs cadangan
+/// (logika lengkapnya di clean_webview::is_clean_account).
+fn clean_route(
+    app: &AppHandle,
+    account_id: &str,
+) -> Option<account_store::StoredAccount> {
+    let accounts = account_store::load_accounts_vec(app).ok()?;
+    let account = accounts.into_iter().find(|a| a.id == account_id)?;
+    let url = account.url.clone().unwrap_or_default();
+    if clean_webview::is_clean_account(app, account_id, &url) {
+        Some(account)
+    } else {
+        None
+    }
+}
+
+/// Membuka akun bersih lewat API dengan bounds bawaan — meniru
+/// rumus webview_manager::open_default_bounds (piksel logis dari
+/// layout .webview-host) lalu memberi tahu frontend berpindah ke
+/// layar akun ini, sama seperti jalur wry.
+fn open_clean_default_bounds(
+    app: &AppHandle,
+    account_id: String,
+    url: String,
+) -> Result<(), String> {
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    let scale_factor = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window
+        .inner_size()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale_factor);
+    if size.width == 0.0 || size.height == 0.0 {
+        return Err("main window has zero size".to_string());
+    }
+    let (x, y, width) = if size.width > 800.0 {
+        (280.0, 88.0, size.width - 300.0)
+    } else {
+        (90.0, 78.0, size.width - 100.0)
+    };
+    let height = (size.height - 108.0).max(300.0);
+    if width <= 0.0 {
+        return Err("main window too small for default WebView bounds".to_string());
+    }
+    let account_id_for_event = account_id.clone();
+    let result = clean_webview::open(app, account_id, url, x, y, width, height, scale_factor);
+    if result.is_ok() {
+        let _ = app.emit("akariu-open-account", &account_id_for_event);
+    }
+    result
+}
+
 fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request) -> ApiResponse {
     let method = request.method().clone();
     let raw_url = request.url().to_string();
@@ -283,6 +346,17 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             .clone()
             .filter(|u| !u.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_ACCOUNT_URL.to_string());
+        // Akun mesin bersih dibuka di jendela WebView2 bersih,
+        // bukan WebView wry (yang tidak bisa memuat halamannya).
+        if clean_route(app, &account_id).is_some() {
+            return match open_clean_default_bounds(app, account_id.clone(), url) {
+                Ok(()) => json_response(
+                    200,
+                    serde_json::json!({ "status": "opened", "account_id": account_id }),
+                ),
+                Err(error) => error_response(500, &error),
+            };
+        }
         return match open_account_on_main_thread(app, account_id.clone(), url) {
             Ok(()) => json_response(
                 200,
@@ -319,6 +393,25 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             Some(script) if !script.trim().is_empty() => script.to_string(),
             _ => return error_response(400, "script_required"),
         };
+        // Akun mesin bersih: eval di jendela bersih DAN nilai
+        // balik skrip ikut dipulangkan pada field "result".
+        if clean_route(app, &account_id).is_some() {
+            return match clean_webview::eval_value(account_id.clone(), script) {
+                Ok(raw) => {
+                    let result: serde_json::Value = serde_json::from_str(&raw)
+                        .unwrap_or(serde_json::Value::String(raw));
+                    json_response(
+                        200,
+                        serde_json::json!({
+                            "status": "evaluated",
+                            "account_id": account_id,
+                            "result": result
+                        }),
+                    )
+                }
+                Err(error) => error_response(500, &error),
+            };
+        }
         return match eval_on_main_thread(app, account_id.clone(), script) {
             Ok(()) => json_response(
                 200,
@@ -357,10 +450,116 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
             (Some(x), Some(y)) => (x, y),
             _ => return error_response(400, "click_invalid"),
         };
+        // Akun mesin bersih: klik menyerupai manual (lintasan
+        // mouse melengkung + jeda) lewat CDP jendela bersih.
+        if clean_route(app, &account_id).is_some() {
+            return match clean_webview::human_click(account_id.clone(), x, y) {
+                Ok(()) => json_response(
+                    200,
+                    serde_json::json!({ "status": "clicked", "account_id": account_id }),
+                ),
+                Err(error) => error_response(500, &error),
+            };
+        }
         return match click_on_main_thread(app, account_id.clone(), x, y) {
             Ok(()) => json_response(
                 200,
                 serde_json::json!({ "status": "clicked", "account_id": account_id }),
+            ),
+            Err(error) => error_response(500, &error),
+        };
+    }
+
+    // Tempel menyerupai manual (Tahap 3) — hanya akun mesin
+    // bersih: teks dipasang ke clipboard Windows lalu Ctrl+V
+    // dikirim sebagai kejadian tombol CDP ke halaman akun itu.
+    if method == tiny_http::Method::Post
+        && path.starts_with("/accounts/")
+        && path.ends_with("/paste")
+    {
+        let account_id = path
+            .trim_start_matches("/accounts/")
+            .trim_end_matches("/paste")
+            .to_string();
+        if account_id.is_empty() || account_id.contains('/') {
+            return error_response(404, "account_not_found");
+        }
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
+        }
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return error_response(400, "invalid_json"),
+        };
+        let text = match parsed.get("text").and_then(|value| value.as_str()) {
+            Some(text) if !text.is_empty() => text.to_string(),
+            _ => return error_response(400, "text_required"),
+        };
+        if clean_route(app, &account_id).is_none() {
+            return error_response(400, "paste_unsupported_engine");
+        }
+        return match clean_webview::paste_text(account_id.clone(), text) {
+            Ok(()) => json_response(
+                200,
+                serde_json::json!({ "status": "pasted", "account_id": account_id }),
+            ),
+            Err(error) => error_response(500, &error),
+        };
+    }
+
+    // Unggah berkas ke input[type=file] halaman (Tahap 3) — hanya
+    // akun mesin bersih. Body: {"files": ["D:\\path\\file.png"],
+    // "selector": "input[type=file]" (opsional)}.
+    if method == tiny_http::Method::Post
+        && path.starts_with("/accounts/")
+        && path.ends_with("/upload")
+    {
+        let account_id = path
+            .trim_start_matches("/accounts/")
+            .trim_end_matches("/upload")
+            .to_string();
+        if account_id.is_empty() || account_id.contains('/') {
+            return error_response(404, "account_not_found");
+        }
+        if !is_licensed(app) {
+            return error_response(403, "license_inactive");
+        }
+        if !automation_unlocked(app) {
+            return error_response(403, "automation_locked_trial");
+        }
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return error_response(400, "invalid_json"),
+        };
+        let files: Vec<String> = match parsed.get("files").and_then(|value| value.as_array()) {
+            Some(items) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(|text| text.to_string()))
+                .collect(),
+            None => Vec::new(),
+        };
+        if files.is_empty() {
+            return error_response(400, "files_required");
+        }
+        let selector = parsed
+            .get("selector")
+            .and_then(|value| value.as_str())
+            .map(|text| text.to_string());
+        if clean_route(app, &account_id).is_none() {
+            return error_response(400, "upload_unsupported_engine");
+        }
+        let count = files.len();
+        return match clean_webview::upload_files(account_id.clone(), files, selector) {
+            Ok(()) => json_response(
+                200,
+                serde_json::json!({
+                    "status": "uploaded",
+                    "account_id": account_id,
+                    "count": count
+                }),
             ),
             Err(error) => error_response(500, &error),
         };
