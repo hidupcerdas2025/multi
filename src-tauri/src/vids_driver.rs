@@ -381,6 +381,24 @@ fn open_panel(ctx: &mut Ctx) -> Result<(), String> {
         ctx.log("panel Buat sudah terbuka");
         return Ok(());
     }
+    // Layar sambutan proyek baru ("Halo, ... Ayo mulai
+    // berkreasi"): tombol toolbar TIDAK berfungsi sebelum kartu
+    // "Buat video AI" diklik (terbukti Tahap C 2026-12-04 — job
+    // pertama gagal vids_panel_not_found gara-gara ini). Kartu
+    // adalah DIV dengan teks persis "Buat video AI".
+    let card = ctx.eval(
+        r#"(()=>{const els=[...document.querySelectorAll('div,button,a,[role=button]')].filter(e=>(e.textContent||'').trim()==='Buat video AI');const vis=els.map(e=>({e,r:e.getBoundingClientRect()})).filter(o=>o.r.width>0&&o.r.height>0);if(!vis.length)return JSON.stringify({found:false});vis.sort((a,b)=>(a.r.width*a.r.height)-(b.r.width*b.r.height));const r=vis[0].r;return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()"#,
+    );
+    if let Ok(value) = card {
+        if let Some((x, y)) = point(&value) {
+            ctx.click(x, y, "kartu Buat video AI", "vids_panel_not_found")?;
+            sleep(3);
+            if ctx.eval(FIND_PROMPT_FIELD).ok().and_then(|v| point(&v)).is_some() {
+                ctx.log("panel Buat terbuka lewat kartu Buat video AI");
+                return Ok(());
+            }
+        }
+    }
     // Sheet tertutup: klik tombol toolbar "Buat klip video AI".
     let toolbar = ctx
         .eval(&find_button_script("Buat klip video AI", ""))
