@@ -413,9 +413,18 @@ fn visible_dialog(ctx: &mut Ctx) -> Option<String> {
 
 /// Pesan galat baku bila job terhalang popup: menyebut isi
 /// popupnya dan persis apa yang harus dilakukan pemilik akun.
+/// Anatomi popup log perubahan (terbukti live 2026-12-05 di
+/// Rojanzumas): komponen FLOW-CHANGE-LOG-MODAL, isinya iframe
+/// lintas-asal gstatic.com (carousel perubahan — tidak bisa
+/// dibaca/diklik dari halaman induk), dan tombol "Mulai" di
+/// dokumen induk BERSTATUS DISABLED sampai carousel di dalam
+/// iframe dibalik ke halaman terakhir lewat panah kanannya.
+/// Jadi penutupan otomatis memang tidak bisa untuk popup ini;
+/// pesan di bawah memandu penutupan manualnya langkah demi
+/// langkah.
 fn popup_blocked_error(text: &str) -> String {
     format!(
-        "flow_popup_blocked: Ada popup yang menutupi layar Flow: \"{text}\". Job dihentikan agar tidak mengklik membabi buta. Yang perlu dilakukan: buka akun ini di aplikasi, tutup popup-nya secara manual (klik tombol pada popup, misalnya \"Mulai\"), lalu jalankan ulang job ini."
+        "flow_popup_blocked: Ada popup yang menutupi layar Flow: \"{text}\". Job dihentikan agar tidak mengklik membabi buta. Yang perlu dilakukan: buka akun ini di aplikasi, selesaikan popup-nya secara manual - bila tombol \"Mulai\" belum bisa diklik, klik panah kanan di dalam popup sampai halaman terakhir hingga \"Mulai\" aktif, lalu klik \"Mulai\" - kemudian jalankan ulang job ini."
     )
 }
 
