@@ -814,6 +814,17 @@ fn upload_files(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String>
     Ok(())
 }
 
+/// Normalisasi teks untuk verifikasi prompt: buang karakter
+/// lebar-nol bawaan editor, buang label chip bahan (Gambar1..9),
+/// dan rapikan semua rentang spasi/baris menjadi satu spasi.
+fn normalize_prompt_text(s: &str) -> String {
+    let mut t = s.replace(['\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}'], "");
+    for n in 1..=9 {
+        t = t.replace(&format!("Gambar{n}"), " ");
+    }
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Klik kolom prompt, tempel prompt lewat clipboard asli, lalu
 /// verifikasi isi kolom memuat awal dan akhir teks prompt.
 fn fill_prompt(job: &Job, ctx: &mut Ctx) -> Result<(), String> {
@@ -835,8 +846,18 @@ fn fill_prompt(job: &Job, ctx: &mut Ctx) -> Result<(), String> {
         .unwrap_or("")
         .to_string();
     let prompt = job.prompt.trim();
-    let head: String = prompt.chars().take(24).collect();
-    let tail: String = prompt
+    // Verifikasi sadar-chip: chip bahan (Gambar1..9) bisa menyisip di
+    // batas teks dan editor menyisipkan karakter lebar-nol serta
+    // memecah baris di sekitar chip, jadi teks mentah kolom TIDAK
+    // pernah sama persis dengan prompt. Normalkan kedua sisi —
+    // buang karakter lebar-nol, buang label chip, rapikan spasi —
+    // lalu uji awal/akhir dari prompt yang SUDAH dinormalkan.
+    // (Kasus legging (5), 2026-12-05: prompt utuh di kolom tetapi
+    // susunan [Gambar1, Gambar2, TEKS, Gambar3] menolak 4 job.)
+    let norm_text = normalize_prompt_text(&text);
+    let norm_prompt = normalize_prompt_text(prompt);
+    let head: String = norm_prompt.chars().take(24).collect();
+    let tail: String = norm_prompt
         .chars()
         .rev()
         .take(24)
@@ -844,10 +865,10 @@ fn fill_prompt(job: &Job, ctx: &mut Ctx) -> Result<(), String> {
         .chars()
         .rev()
         .collect();
-    if !text.contains(&head) || (!tail.is_empty() && !text.contains(&tail)) {
+    if !norm_text.contains(&head) || (!tail.is_empty() && !norm_text.contains(&tail)) {
         ctx.log(&format!(
-            "isi kolom sesudah tempel tidak cocok (awal: {}...)",
-            text.chars().take(40).collect::<String>()
+            "isi kolom sesudah tempel tidak cocok (awal ternormalkan: {}...)",
+            norm_text.chars().take(40).collect::<String>()
         ));
         return Err("vids_prompt_failed".to_string());
     }
