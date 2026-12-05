@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use tauri::path::BaseDirectory;
 use tauri::webview::WebviewBuilder;
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl};
 #[allow(dead_code)]
 const GOOGLE_FLOW_URL: &str = "https://flow.google";
 const WEBVIEW_LABEL_PREFIX: &str = "google-flow";
@@ -104,6 +104,9 @@ pub fn open<R: Runtime>(
         .get_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
 
+    let page_zoom = crate::automation_store::load_settings(app)
+        .page_zoom
+        .clamp(0.5, 1.5);
     let requested_label = webview_label(&account_id);
     let active_account = state
         .active_account_id
@@ -126,6 +129,7 @@ pub fn open<R: Runtime>(
             .set_size(tauri::LogicalSize::new(width, height))
             .map_err(|e| e.to_string())?;
         webview.show().map_err(|e| e.to_string())?;
+        let _ = webview.set_zoom(page_zoom);
         *state
             .active_account_id
             .lock()
@@ -162,18 +166,41 @@ pub fn open<R: Runtime>(
     let parsed_url = WebviewUrl::External(
         url.parse().map_err(|_| "invalid URL")?,
     );
+    // Folder unduhan bersama untuk semua akun (Tahap 2): hasil download
+    // dari WebView (mis. video dari Flow) diarahkan ke folder hasil
+    // dari setelan otomasi (Tahap 5; bawaan AppLocalData/flow-downloads).
+    // Folder dihitung ulang pada SETIAP unduhan agar perubahan
+    // setelan langsung berlaku tanpa membuka ulang WebView.
+    let download_app = app.clone();
     let builder = WebviewBuilder::new(requested_label, parsed_url)
         .data_directory(profile)
+        .on_download(move |_webview, event| {
+            match event {
+                tauri::webview::DownloadEvent::Requested { destination, .. } => {
+                    if let Some(file_name) = destination.file_name().map(|n| n.to_os_string()) {
+                        *destination = crate::automation_store::downloads_dir(&download_app).join(file_name);
+                    }
+                    true
+                }
+                tauri::webview::DownloadEvent::Finished { path, success, .. } => {
+                    eprintln!("[akariumulti-download] finished success={success} path={path:?}");
+                    true
+                }
+                _ => true,
+            }
+        })
         .on_navigation(|url| url.scheme() == "https")
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
 
-    window
+    let webview = window
         .add_child(
             builder,
             tauri::LogicalPosition::new(x, y),
             tauri::LogicalSize::new(width, height),
         )
         .map_err(|e| e.to_string())?;
+    let _ = webview.set_zoom(page_zoom);
+    install_auto_download_permission(&webview);
 
     *state
         .active_account_id
@@ -186,6 +213,22 @@ pub fn open<R: Runtime>(
     touch_account(&state, &account_id)?;
     drop(operation);
     Ok(())
+}
+
+/// Terapkan zoom setelan ke semua WebView akun yang sedang
+/// terbuka (live-apply saat setelan disimpan dari panel) —
+/// halaman langsung menyesuaikan tanpa buka ulang akun.
+pub fn apply_page_zoom<R: Runtime>(app: &AppHandle<R>, zoom: f64) {
+    let state = app.state::<WebviewManager>();
+    let ids: Vec<String> = match state.cached_accounts.lock() {
+        Ok(guard) => guard.keys().cloned().collect(),
+        Err(_) => Vec::new(),
+    };
+    for id in ids {
+        if let Some(webview) = app.get_webview(&webview_label(&id)) {
+            let _ = webview.set_zoom(zoom);
+        }
+    }
 }
 
 pub fn close<R: Runtime>(app: &AppHandle<R>, account_id: Option<String>) -> Result<(), String> {
@@ -323,3 +366,203 @@ pub fn navigate<R: Runtime>(
     }
     Ok(())
 }
+
+// ============================================================
+// API helpers (Tahap 1) — dipakai server API lokal.
+// Fungsi lama di atas tidak diubah sama sekali.
+// ============================================================
+
+pub fn active_account_id<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let state = app.state::<WebviewManager>();
+    let current = state.active_account_id.lock().ok()?.clone();
+    current
+}
+
+pub fn open_default_bounds<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: String,
+    url: String,
+) -> Result<(), String> {
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    // open() menerima piksel LOGIS (dipakai sebagai LogicalPosition /
+    // LogicalSize), sedangkan inner_size() adalah piksel FISIK —
+    // konversi dulu memakai scale factor jendela.
+    let scale_factor = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window
+        .inner_size()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale_factor);
+    if size.width == 0.0 || size.height == 0.0 {
+        return Err("main window has zero size".to_string());
+    }
+    // Tiru bounds versi GUI: frontend (FlowShell di src/App.tsx)
+    // mengirim getBoundingClientRect() elemen .webview-host. Dari
+    // layout CSS (src/styles/global.css) pada keadaan normal
+    // (bukan full view, jendela > 800px):
+    //   x      = padding kiri .app 20 + lebar aside 240 + gap 20 = 280
+    //   y      = padding atas .app 20 + tinggi .flow-bar 68      = 88
+    //   width  = lebar jendela - x - padding kanan .app 20
+    //   height = 100vh - 108 (.webview-host), min 300
+    // Pada jendela <= 800px sidebar menyusut (aside 60, padding
+    // .app 10): x = 90, y = 78, width = lebar - 100; rumus tinggi
+    // .webview-host tidak berubah.
+    let (x, y, width) = if size.width > 800.0 {
+        (280.0, 88.0, size.width - 300.0)
+    } else {
+        (90.0, 78.0, size.width - 100.0)
+    };
+    let height = (size.height - 108.0).max(300.0);
+    if width <= 0.0 {
+        return Err("main window too small for default WebView bounds".to_string());
+    }
+    let account_id_for_event = account_id.clone();
+    let result = open(app, account_id, url, x, y, width, height);
+    if result.is_ok() {
+        // Jalur API/worker membuka WebView dengan bounds rumus di atas
+        // layar apa pun yang sedang tampil, sehingga halaman tampak
+        // melayang menutupi aplikasi. Beri tahu frontend agar berpindah
+        // ke layar Flow akun ini (sama seperti klik manual); FlowShell
+        // lalu memasang ulang WebView pada bounds layout yang sebenarnya
+        // (di bawah toolbar). Kegagalan emit tidak menggagalkan buka.
+        let _ = app.emit("akariu-open-account", &account_id_for_event);
+    }
+    result
+}
+
+// ============================================================
+// API helpers (Tahap 2) — dipakai server API lokal.
+// ============================================================
+
+// FUNGSI UNTUK MENJALANKAN JAVASCRIPT DI HALAMAN WEBVIEW AKUN.
+// Eval di Tauri bersifat satu arah: skrip dijalankan, tapi nilai
+// baliknya tidak bisa dibaca. Error hanya bila WebView tidak ada
+// atau eval gagal dikirim.
+pub fn eval_js<R: Runtime>(app: &AppHandle<R>, account_id: String, script: String) -> Result<(), String> {
+    validate_account_id(&account_id)?;
+    if let Some(webview) = app.get_webview(&webview_label(&account_id)) {
+        webview.eval(&script).map_err(|e| e.to_string())
+    } else {
+        Err("webview tidak ditemukan".to_string())
+    }
+}
+
+// FUNGSI KLIK TERPERCAYA — mengirim klik mouse lewat protokol
+// DevTools WebView2 (CDP Input.dispatchMouseEvent). Klik lewat CDP
+// dianggap halaman sebagai klik asli (isTrusted=true), berbeda
+// dengan el.click() dari JavaScript yang sintetis dan ditolak
+// sebagian tombol Flow (terbukti: tombol generate mode Gambar).
+// Koordinat = piksel CSS relatif terhadap viewport halaman
+// (samakan dengan getBoundingClientRect di halaman).
+#[cfg(windows)]
+pub fn trusted_click<R: Runtime>(
+    app: &AppHandle<R>,
+    account_id: String,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    validate_account_id(&account_id)?;
+    let webview = app
+        .get_webview(&webview_label(&account_id))
+        .ok_or_else(|| "webview tidak ditemukan".to_string())?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    webview
+        .with_webview(move |pw| {
+            let result = (|| -> Result<(), String> {
+                use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
+                use windows_core::PCWSTR;
+                let core: ICoreWebView2 = unsafe { pw.controller().CoreWebView2() }
+                    .map_err(|e| e.to_string())?;
+                // Binding webview2-com 0.38 minta PCWSTR mentah, bukan &str:
+                // buat string UTF-16 berakhiran nol dan jaga tetap hidup
+                // selama pemanggilan.
+                let method_wide: Vec<u16> = "Input.dispatchMouseEvent"
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                for etype in ["mousePressed", "mouseReleased"] {
+                    let params = format!(
+                        "{{\"type\":\"{etype}\",\"x\":{x},\"y\":{y},\"button\":\"left\",\"clickCount\":1}}"
+                    );
+                    let params_wide: Vec<u16> = params
+                        .encode_utf16()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let handler = CallDevToolsProtocolMethodCompletedHandler::create(
+                        Box::new(|_error_code, _result| Ok(())),
+                    );
+                    unsafe {
+                        core.CallDevToolsProtocolMethod(
+                            PCWSTR::from_raw(method_wide.as_ptr()),
+                            PCWSTR::from_raw(params_wide.as_ptr()),
+                            &handler,
+                        )
+                    }
+                    .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })();
+            let _ = sender.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| "trusted click timed out".to_string())?
+}
+
+#[cfg(not(windows))]
+pub fn trusted_click<R: Runtime>(
+    _app: &AppHandle<R>,
+    _account_id: String,
+    _x: f64,
+    _y: f64,
+) -> Result<(), String> {
+    Err("trusted_click hanya tersedia di Windows".to_string())
+}
+
+
+/// Izinkan otomatis izin WebView2 "unduhan otomatis ganda"
+/// (MULTIPLE_AUTOMATIC_DOWNLOADS) pada WebView akun yang baru
+/// dibuat. Tanpa ini, unduhan dari Flow tertahan dialog izin
+/// "situs ingin mengunduh banyak berkas" sampai user mengklik
+/// Allow manual — terbukti live 2026-12-05: rantai klik unduh
+/// yang benar persis tidak menghasilkan berkas sama sekali
+/// sebelum dialog itu di-Allow, dan langsung berhasil
+/// sesudahnya. Izin per profil memang tersimpan sesudah Allow
+/// manual pertama, tetapi pembeli tidak seharusnya menebak
+/// itu; izin LAIN tidak disentuh hook ini.
+#[cfg(windows)]
+fn install_auto_download_permission<R: Runtime>(webview: &tauri::Webview<R>) {
+    let _ = webview.with_webview(|pw| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2, COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        };
+        use webview2_com::PermissionRequestedEventHandler;
+        let core: ICoreWebView2 = match unsafe { pw.controller().CoreWebView2() } {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let handler = PermissionRequestedEventHandler::create(Box::new(|_sender, args| {
+            if let Some(args) = args {
+                unsafe {
+                    let mut kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND::default();
+                    if args.PermissionKind(&mut kind).is_ok()
+                        && kind.0
+                            == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS.0
+                    {
+                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = unsafe { core.add_PermissionRequested(&handler, &mut token) };
+    });
+}
+
+#[cfg(not(windows))]
+fn install_auto_download_permission<R: Runtime>(_webview: &tauri::Webview<R>) {}

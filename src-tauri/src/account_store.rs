@@ -47,3 +47,42 @@ pub fn save_accounts<R: Runtime>(
     
     Ok(())
 }
+
+// ============================================================
+// API helpers (Tahap 1) — skema akun versi Rust.
+// Di frontend skema yang sama didefinisikan sebagai StoredAccount
+// di src/services/account-store.ts. Command lama di atas tidak diubah.
+// ============================================================
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StoredAccount {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default, rename = "avatarUrl")]
+    pub avatar_url: Option<String>,
+    pub avatar: String,
+    pub favorite: bool,
+    pub order: i64,
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Mesin penampil: "clean" = jendela WebView2 bersih (keluarga
+    /// Docs/Vids), None/"tauri" = WebView wry bawaan.
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
+/// Membaca accounts.json yang sama dengan load_accounts, tapi sebagai
+/// Vec<StoredAccount>. File tidak ada / korup / format tidak cocok
+/// -> Vec kosong (tidak pernah error karena isi file).
+pub fn load_accounts_vec<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<StoredAccount>, String> {
+    let file = path(app)?;
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    match fs::read_to_string(&file) {
+        Ok(content) => Ok(serde_json::from_str::<Vec<StoredAccount>>(&content).unwrap_or_default()),
+        Err(_) => Ok(Vec::new()),
+    }
+}

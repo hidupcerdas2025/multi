@@ -1,0 +1,1953 @@
+// ============================================================
+// Driver Flow (mode job video: "assets_to_video" dan
+// "text_to_video") — AkariuMulti, Tahap B (2026-12-04).
+//
+// Port flow_script.js (v2.27) ke driver Rust di atas primitif
+// CDP akun wry (Tahap A, wry_cdp): eval bernilai balik, klik
+// bezier menyerupai manual, paste clipboard asli, upload CDP.
+// Alasan port (keputusan user 2026-12-04): klik/paste skrip
+// halaman bersifat sintetis (isTrusted=false) dan diduga ikut
+// memicu peringatan "aktivitas tidak biasa"; driver membuat
+// semua AKSI lewat peristiwa tepercaya CDP, dan eval hanya
+// MEMBACA keadaan halaman (mencari elemen, membaca teks/teks
+// kredit/judul kartu) — tidak mengklik, tidak mengubah nilai.
+//
+// Dua pengecualian yang dinyatakan terang-terangan:
+//   1. Penjaga dialog berkas (installFileDialogGuard versi
+//      skrip): satu-satunya suntikan perilaku — menahan dialog
+//      file OS saat tombol "Upload media" diklik, supaya input
+//      berkas bisa dipasangi lewat CDP. Terbukti live
+//      2026-12-04 malam (resep guard + /upload di halaman
+//      segar); pencegatan Page.fileChooserOpened TIDAK bekerja
+//      di WebView2 dan kodenya sudah dihapus.
+//   2. scrollIntoView/gulir galeri di dalam eval baca: setara
+//      gulir manual, diperlukan agar elemen yang akan diklik
+//      benar-benar berada di dalam viewport (klik CDP tidak
+//      bisa mencapai elemen di luar viewport).
+//
+// Disiplin yang dipertahankan persis dari flow_script v2.27:
+// gerbang komposer (chip asing = berhenti; chip cocok persis
+// = pakai ulang), picker seleksi-tunggal (satu berkas per
+// siklus, Telusuri aset, identitas aset = src /asb/<id>,
+// verifikasi chip baru per berkas), baca biaya + saldo sebelum
+// generate + gerbang insufficient_credits, potret judul galeri
+// yang stabil sebelum generate, target unduh = judul baru
+// (dibatasi count job, maks 2 percobaan per kartu, item menu
+// harus yang BARU muncul dan teksnya persis "Download"),
+// deteksi peringatan akun di titik-titik yang sama, mode
+// UJIUPLOAD (berhenti sesudah tempel terverifikasi).
+//
+// Perbaikan khas driver: keberhasilan unduh diverifikasi dari
+// folder hasil (berkas baru yang ukurannya stabil), bukan
+// sekadar klik menu terkirim seperti di skrip.
+//
+// Cakupan Tahap B: assets_to_video + text_to_video. Mode lain
+// (frames_to_video, mode gambar) tetap lewat flow_script —
+// process_job memilih driver hanya untuk dua mode ini.
+// frames menyusul memakai modul upload yang sama (penempatan
+// slot Awal/Akhir berbeda, pengantaran berkasnya sama).
+//
+// Kode error job: flow_page_load_failed, flow_settings_failed,
+// insufficient_credits, flow_composer_dirty, flow_upload_failed,
+// flow_prompt_failed, flow_generate_failed, flow_no_result,
+// flow_download_failed, account_warned.
+// ============================================================
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tauri::AppHandle;
+
+use crate::automation_store;
+use crate::jobs::{self, Job};
+use crate::wry_cdp;
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_hms() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
+}
+
+fn sleep(secs: u64) {
+    std::thread::sleep(Duration::from_secs(secs));
+}
+
+fn sleep_ms(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+/// Tidur acak pendek (meniru jsleep skrip): tempo mikro di
+/// antara klik setelan supaya tidak metronom.
+fn jsleep(min_ms: u64, max_ms: u64) {
+    let span = max_ms.saturating_sub(min_ms).max(1);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    sleep_ms(min_ms + nanos % span);
+}
+
+/// Konteks satu job Flow: pegangan aplikasi, akun, dan log
+/// langkah (diakhiri ke folder hasil sebagai akariu-log-<id>.txt,
+/// pola yang sama dengan driver Vids).
+struct Ctx {
+    app: AppHandle,
+    account_id: String,
+    log: Vec<String>,
+}
+
+impl Ctx {
+    fn log(&mut self, message: &str) {
+        let line = format!("[{}] {}", now_hms(), message);
+        eprintln!("[akariumulti-flow] {line}");
+        self.log.push(line);
+    }
+
+    /// Eval baca bernilai balik (wry_cdp). Skrip selalu
+    /// mengembalikan JSON.stringify(...); uraikan dua lapis
+    /// seperti Ctx driver Vids.
+    fn eval(&self, script: &str) -> Result<serde_json::Value, String> {
+        let raw = wry_cdp::eval_value(&self.app, self.account_id.clone(), script.to_string())?;
+        let first: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+        if let Some(inner_text) = first.as_str() {
+            if let Ok(inner) = serde_json::from_str::<serde_json::Value>(inner_text) {
+                return Ok(inner);
+            }
+        }
+        Ok(first)
+    }
+
+    /// Klik bezier menyerupai manual pada titik hasil eval.
+    fn click_pt(&mut self, value: &serde_json::Value, what: &str, err: &str) -> Result<(), String> {
+        let (x, y) = point(value).ok_or_else(|| format!("{err}: titik {what} tidak terbaca"))?;
+        self.click(x, y, what, err)
+    }
+
+    fn click(&mut self, x: f64, y: f64, what: &str, err: &str) -> Result<(), String> {
+        self.log(&format!("klik {what} di ({x:.0},{y:.0})"));
+        wry_cdp::human_click(&self.app, self.account_id.clone(), x, y)
+            .map_err(|e| format!("{err}: {e}"))
+    }
+
+    /// Tunggu kondisi eval sampai benar atau batas waktu habis.
+    fn wait_for(&mut self, script: &str, timeout_secs: u64, poll_ms: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        loop {
+            if let Ok(value) = self.eval(script) {
+                if value.as_bool() == Some(true)
+                    || value.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                {
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            sleep_ms(poll_ms);
+        }
+    }
+
+    /// Paste teks asli (clipboard + Ctrl+V CDP) ke elemen yang
+    /// sedang fokus.
+    fn paste(&mut self, text: &str, err: &str) -> Result<(), String> {
+        wry_cdp::paste_text(&self.app, self.account_id.clone(), text.to_string())
+            .map_err(|e| format!("{err}: {e}"))
+    }
+}
+
+/// Titik tengah {x, y} dari hasil eval pencari; menolak titik
+/// (0,0)/negatif (elemen tersembunyi ber-rect 0x0) — pengaman
+/// yang sama seperti driver Vids (kasus menu Download run 4).
+fn point(value: &serde_json::Value) -> Option<(f64, f64)> {
+    if value.get("found").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+    let x = value.get("x")?.as_f64()?;
+    let y = value.get("y")?.as_f64()?;
+    if x <= 0.0 || y <= 0.0 {
+        return None;
+    }
+    Some((x, y))
+}
+
+fn set_stage(app: &AppHandle, job: &mut Job, stage: &str) {
+    job.stage = stage.to_string();
+    job.updated_at = now_unix();
+    let _ = jobs::save_job(app, job);
+}
+
+fn flush_log(app: &AppHandle, job: &Job, ctx: &Ctx) {
+    if !automation_store::load_settings(app).save_job_log {
+        return;
+    }
+    let dir = automation_store::downloads_dir(app);
+    let short: String = job.id.chars().take(8).collect();
+    let path = dir.join(format!("akariu-log-{short}.txt"));
+    let body = ctx.log.join("\n") + "\n";
+    let _ = std::fs::write(path, body);
+}
+
+// ============================================================
+// Prelud JS BACA-SAJA: port fungsi bantu flow_script v2.27.
+// Semua fungsi di sini hanya membaca DOM dan mengembalikan
+// data/elemen; pemanggil memetakan elemen ke titik {x,y} di
+// dalam ekspresi eval yang sama sebelum JSON.stringify.
+// ============================================================
+const PRELUDE: &str = r#"
+const ctext=e=>{if(!e)return '';const a=(e.getAttribute('aria-label')||'').replace(/\\s+/g,' ').trim();if(a)return a;let t=(e.textContent||'').replace(/\s+/g,' ').trim();const glues=['play_circle','videocam','movie','image'];for(const g of glues){if(t.indexOf(g)===0&&t.length>g.length&&/[A-Z]/.test(t.charAt(g.length))){t=t.slice(g.length).trim();break;}}if(t)return t;return (e.innerText||'').replace(/\s+/g,' ').trim();};
+const pt=e=>{if(!e)return null;const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)return null;return {x:r.x+r.width/2,y:r.y+r.height/2};};
+const byAria=p=>[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'').includes(p));
+const radioByText=p=>[...document.querySelectorAll('button[role="radio"]')].find(e=>(e.innerText||'').includes(p));
+const radioChecked=p=>{const r=radioByText(p);return !!r&&r.getAttribute('aria-checked')==='true';};
+const pickerOptions=()=>[...document.querySelectorAll('[role="option"]')];
+const nameCore=n=>{let s=(n||'').toLowerCase();s=s.replace(/\.(png|jpe?g|webp|gif|mp4|mov)$/,'');s=s.replace(/[^a-z0-9]+/g,'');return s;};
+const optionSrc=e=>{try{const im=e&&e.querySelector?e.querySelector('img'):null;return im?(im.src||im.currentSrc||''):'';}catch(err){return '';}};
+const findOptionFor=(name,pool)=>{const list=pool||pickerOptions();const full=(name||'').toLowerCase();let m=list.find(e=>ctext(e).toLowerCase().includes(full));if(m)return m;const core=nameCore(name);if(!core)return null;const scored=list.map(e=>{const t=ctext(e).toLowerCase().replace(/\s+(gambar|video)$/,'');return {e:e,c:nameCore(t)};}).filter(x=>x.c&&(x.c.includes(core)||core.includes(x.c)));scored.sort((a,b)=>Math.abs(a.c.length-core.length)-Math.abs(b.c.length-core.length));return scored.length?scored[0].e:null;};
+const composerImgs=()=>{const box=document.querySelector('div[role="textbox"]');const out=[];let el=box;for(let i=0;i<6&&el;i++){el=el.parentElement;if(el){[...el.querySelectorAll('img')].forEach(im=>{const s=im.src||im.currentSrc||'';if(s&&out.indexOf(s)<0)out.push(s);});}}return out;};
+const blobIdOf=s=>{if(!s)return '';const m=/\/asb\/([^=]+)/.exec(s);return m?m[1]:s;};
+const galleryNameByBlob=()=>{const map={};const all=document.querySelectorAll('body *');for(let i=0;i<all.length;i++){const e=all[i];if(e.children.length>0)continue;const t=ctext(e);if(!t||t.length>120)continue;if(!/\.(png|jpe?g|webp|mp4|mov)$/i.test(t))continue;let n=e;let found=null;for(let lv=0;lv<6&&n&&!found;lv++){n=n.parentElement;if(n)found=n.querySelector('img');}if(found){const b=blobIdOf(found.src);if(b&&!map[b])map[b]=t;}}return map;};
+const durationDisplay=()=>{let found=null;[...document.querySelectorAll('div, span, p, label')].forEach(el=>{if(found!==null||el.children.length>0)return;const t=(el.textContent||'').replace(/\s+/g,' ').trim();const m=/^(\d+)\s*Dtk$/i.exec(t);if(m)found=parseInt(m[1],10);});return found;};
+const CHROME_TITLES={'Ciutkan':1,'Semua media':1,'Gambar':1,'Video':1,'Karakter':1,'Adegan':1,'Upload':1,'Favorit':1,'Gunakan kembali perintah':1,'Opsi lainnya':1,'Beranda':1,'Telusuri':1,'Setelan':1,'Bantuan produk':1};
+const ICON_WORDS={image:1,videocam:1,movie:1,play_circle:1,dashboard:1,accessibility_new:1,drive_folder_upload:1,folder:1,delete:1,add:1,search:1,help:1,settings_2:1,more_vert:1,home:1,filter_list:1,spark_off:1,arrow_forward:1,push_pin:1,keyboard_arrow_up:1,keyboard_return:1,favorite:1,redo:1,download:1,share:1,edit:1,flag:1,content_copy:1,video_library:1,photo_library:1,play_movies:1,add_2:1,left_panel_close:1};
+const mediaCards=()=>{const btns=[...document.querySelectorAll('button')];const cards=[];btns.forEach((b,i)=>{if((b.getAttribute('aria-label')||'')!=='Favorit')return;const prev=btns[i-1];let title=prev?ctext(prev):'';const firstWord=title.split(' ')[0];if(ICON_WORDS[firstWord]||(/^[a-z0-9_]+$/.test(firstWord)&&firstWord.indexOf('_')>=0&&firstWord.indexOf('.')<0)){title=title.slice(firstWord.length).trim();}if(!title||CHROME_TITLES[title])return;if(title.indexOf('Ciutkan')>=0)return;if(/^[a-z0-9_]+$/.test(title)&&title.indexOf('.')<0)return;let opt=null;for(let j=i;j<Math.min(btns.length,i+4);j++){if((btns[j].getAttribute('aria-label')||'')==='Opsi lainnya'){opt=btns[j];break;}}if(opt)cards.push({title:title,opt:opt,btn:prev});});return cards;};
+const previewTarget=()=>{const btns=[...document.querySelectorAll('button')];for(let i=0;i<btns.length;i++){if((btns[i].getAttribute('aria-label')||'')!=='Favorit')continue;const prevTx=i>0?(btns[i-1].innerText||'').replace(/\s+/g,' ').trim():'';const prevIsTitle=prevTx&&!CHROME_TITLES[prevTx]&&prevTx.indexOf('Ciutkan')<0&&!/^[a-z0-9_]+$/.test(prevTx);if(prevIsTitle)continue;let opt=null;let j=i;for(;j<Math.min(btns.length,i+4);j++){if((btns[j].getAttribute('aria-label')||'')==='Opsi lainnya'){opt=btns[j];break;}}if(!opt)continue;let title='';for(let k=j+1;k<Math.min(btns.length,j+3);k++){const tx=ctext(btns[k]);if(tx){title=tx;break;}}if(title)return {title:title,opt:opt};}return null;};
+const newTitleTargets=before=>{const out=[];const btns=[...document.querySelectorAll('button')];for(let i=0;i<btns.length;i++){const tx=ctext(btns[i]);if(!tx||before[tx])continue;const bareTx=tx.replace(/^(play_circle|videocam|movie|image)\s+/,'');if(bareTx.length<10||bareTx.indexOf(' ')<0)continue;if(CHROME_TITLES[tx]||tx.indexOf('Ciutkan')>=0)continue;let opt=null;for(let k=i-1;k>=Math.max(0,i-3)&&!opt;k--){if((btns[k].getAttribute('aria-label')||'')==='Opsi lainnya')opt=btns[k];}for(let j=i+1;j<Math.min(btns.length,i+5)&&!opt;j++){if((btns[j].getAttribute('aria-label')||'')==='Opsi lainnya')opt=btns[j];}if(opt)out.push({title:tx,opt:opt,btn:btns[i]});}return out;};
+"#;
+
+/// Bungkus ekspresi utama dengan prelud dan kembalikan string
+/// JSON (kontrak eval_value).
+fn script(main: &str) -> String {
+    format!("(()=>{{ {PRELUDE} return JSON.stringify(({main})); }})()")
+}
+
+/// Skrip boolean sederhana tanpa prelud.
+fn bool_script(main: &str) -> String {
+    format!("(()=>JSON.stringify(!!({main})))()")
+}
+
+// ============================================================
+// Parameter efektif job (kolom job kosong -> bawaan panel),
+// pola yang sama seperti driver Vids membaca setelannya.
+// ============================================================
+struct Params {
+    model: String,
+    ratio: String,
+    resolution: String,
+    duration: u32,
+    count: u32,
+    download_resolution: String,
+}
+
+fn effective_params(job: &Job, settings: &automation_store::AutomationSettings) -> Params {
+    Params {
+        model: if job.model.is_empty() { settings.vid_model.clone() } else { job.model.clone() },
+        ratio: if job.aspect_ratio.is_empty() { settings.vid_ratio.clone() } else { job.aspect_ratio.clone() },
+        resolution: if job.resolution.is_empty() { settings.vid_resolution.clone() } else { job.resolution.clone() },
+        duration: if job.duration == 0 { settings.vid_duration } else { job.duration },
+        count: if job.count == 0 { settings.vid_count.max(1) } else { job.count },
+        download_resolution: if job.download_resolution.is_empty() {
+            settings.vid_download_resolution.clone()
+        } else {
+            job.download_resolution.clone()
+        },
+    }
+}
+
+/// Titik masuk driver: dipanggil process_job untuk job Flow
+/// mode video bila setelan flow_engine = "driver".
+pub fn run(app: &AppHandle, job: &mut Job) -> Result<(), String> {
+    let settings = automation_store::load_settings(app);
+    let mut ctx = Ctx {
+        app: app.clone(),
+        account_id: job.account_id.clone(),
+        log: Vec::new(),
+    };
+    let result = run_steps(app, job, &settings, &mut ctx);
+    match &result {
+        Err(code) => ctx.log(&format!("GAGAL: {code}")),
+        Ok(()) => ctx.log("SELESAI: job Flow tuntas lewat driver"),
+    }
+    flush_log(app, job, &ctx);
+    result
+}
+
+fn run_steps(
+    app: &AppHandle,
+    job: &mut Job,
+    settings: &automation_store::AutomationSettings,
+    ctx: &mut Ctx,
+) -> Result<(), String> {
+    let params = effective_params(job, settings);
+    let test_upload = job.prompt.starts_with("UJIUPLOAD:");
+    let observe = job.prompt.starts_with("OBS:");
+    let prompt_text = if observe {
+        job.prompt[4..].trim().to_string()
+    } else {
+        job.prompt.clone()
+    };
+
+    // 1) Buka akun + masuk editor.
+    set_stage(app, job, "flow_opening");
+    jobs::open_account_on_main_thread(app, &job.account_id)?;
+    sleep_ms(1200);
+    guard_no_popup(ctx)?;
+    open_editor(ctx)?;
+    guard_no_popup(ctx)?;
+    abort_if_warned(app, ctx, "sesudah editor terbuka")?;
+
+    // 2) Setelan generate (panel setelan Flow).
+    set_stage(app, job, "flow_settings");
+    apply_settings(ctx, job, &params)?;
+
+    // 3) Kredit: biaya terbaca selagi panel terbuka, lalu panel
+    // ditutup dan saldo dibaca dari panel akun.
+    set_stage(app, job, "flow_credits");
+    let cost = read_credit_cost(ctx);
+    close_settings(ctx);
+    let balance = read_credit_balance(ctx);
+    if let Some(c) = cost {
+        ctx.log(&format!("kredit: biaya generate {c} kredit"));
+    } else {
+        ctx.log("kredit: label biaya tidak terbaca (dilanjutkan)");
+    }
+    if let (Some(c), Some(b)) = (cost, &balance) {
+        if c > b.0 {
+            let _ = automation_store::record_credits(app, &job.account_id, Some(b.0), Some(c), &b.1);
+            return Err(format!(
+                "insufficient_credits: biaya {c} kredit > sisa {} kredit",
+                b.0
+            ));
+        }
+    }
+    if balance.is_some() || cost.is_some() {
+        let (bal, refr) = balance.clone().unwrap_or((0, String::new()));
+        let _ = automation_store::record_credits(
+            app,
+            &job.account_id,
+            if balance.is_some() { Some(bal) } else { None },
+            cost,
+            &refr,
+        );
+    }
+
+    // 4) Bahan: gerbang komposer + tempel satu per satu.
+    let input_dir = jobs::jobs_dir(app)?.join(&job.id).join("input");
+    let file_paths: Vec<(String, String)> = job
+        .files
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                input_dir.join(name).to_string_lossy().to_string(),
+            )
+        })
+        .collect();
+    if !file_paths.is_empty() {
+        set_stage(app, job, "flow_upload");
+        attach_files(ctx, &file_paths)?;
+    } else {
+        // Job tanpa bahan pun tidak boleh mewarisi chip asing.
+        let chips = composer_imgs(ctx)?;
+        if !chips.is_empty() {
+            return Err(format!(
+                "flow_composer_dirty: komposer tidak kosong ({} chip) untuk job tanpa bahan",
+                chips.len()
+            ));
+        }
+    }
+    if test_upload {
+        ctx.log("MODE UJI UPLOAD: berhenti sesudah tempel terverifikasi (tanpa bakar kredit)");
+        return Ok(());
+    }
+
+    // 5) Prompt lewat paste asli.
+    set_stage(app, job, "flow_prompt");
+    fill_prompt(ctx, &prompt_text)?;
+
+    // 6) Potret galeri, generate, tunggu, unduh.
+    set_stage(app, job, "flow_generating");
+    generate_and_download(app, job, settings, ctx, &params, observe)?;
+
+    // 7) Baca ulang saldo untuk kalibrasi catatan panel.
+    if let Some(b) = read_credit_balance(ctx) {
+        let _ = automation_store::record_credits(app, &job.account_id, Some(b.0), None, &b.1);
+    }
+    Ok(())
+}
+
+/// Buka editor: tunggu kotak prompt; bila masih di daftar
+/// proyek, klik kartu proyek pertama (atau tombol buat).
+/// Teks ringkas popup modal yang sedang menutupi layar Flow
+/// (elemen [role=dialog] yang terlihat), atau None bila tidak
+/// ada. Popup semacam ini — mis. pengumuman "log perubahan"
+/// sesudah Flow berubah versi — punya lapisan penutup se-layar
+/// yang menelan semua klik, jadi job pasti gagal membingungkan
+/// bila diteruskan (terbukti 2026-12-05 di Gisanvutin: konten
+/// popupnya kosong, tombolnya tidak merespons klik otomatis,
+/// dan job mati di "panel setelan tidak tampil").
+fn visible_dialog(ctx: &mut Ctx) -> Option<String> {
+    let v = ctx
+        .eval("(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return JSON.stringify({found:false});let t=(d.textContent||'').replace(/\\s+/g,' ').trim();if(t.length>110)t=t.slice(0,110)+'...';return JSON.stringify({found:true,text:t});})()")
+        .ok()?;
+    if v.get("found").and_then(|x| x.as_bool()) != Some(true) {
+        return None;
+    }
+    let t = v
+        .get("text")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Some(if t.is_empty() {
+        "(popup tanpa teks)".to_string()
+    } else {
+        t
+    })
+}
+
+/// Pesan galat baku bila job terhalang popup: menyebut isi
+/// popupnya dan persis apa yang harus dilakukan pemilik akun.
+/// Anatomi popup log perubahan (terbukti live 2026-12-05 di
+/// Rojanzumas): komponen FLOW-CHANGE-LOG-MODAL, isinya iframe
+/// lintas-asal gstatic.com (carousel perubahan — tidak bisa
+/// dibaca/diklik dari halaman induk), dan tombol "Mulai" di
+/// dokumen induk BERSTATUS DISABLED sampai carousel di dalam
+/// iframe dibalik ke halaman terakhir lewat panah kanannya.
+/// Jadi penutupan otomatis memang tidak bisa untuk popup ini;
+/// pesan di bawah memandu penutupan manualnya langkah demi
+/// langkah.
+fn popup_blocked_error(text: &str) -> String {
+    format!(
+        "flow_popup_blocked: Ada popup yang menutupi layar Flow: \"{text}\". Job dihentikan agar tidak mengklik membabi buta. Yang perlu dilakukan: buka akun ini di aplikasi, selesaikan popup-nya secara manual - bila tombol \"Mulai\" belum bisa diklik, klik panah kanan di dalam popup sampai halaman terakhir hingga \"Mulai\" aktif, lalu klik \"Mulai\" - kemudian jalankan ulang job ini."
+    )
+}
+
+/// Penjaga popup: bila ada popup modal, catat ke log, lalu
+/// coba tutup sendiri. Dua jalur: (1) popup log perubahan —
+/// dikenali dari iframe di dalam dialog — dibalik halamannya
+/// lewat klik pada tombol panah kapsul di dalam iframe sampai
+/// tombol "Mulai" aktif, lalu "Mulai" diklik (resep terbukti
+/// live 2026-12-05 di Siskibones; posisi kapsul relatif
+/// terhadap rect dialog diukur dari tangkapan layar user:
+/// tengah kapsul di 73,5% lebar dan 87,8% tinggi dialog);
+/// (2) popup biasa — satu klik pada tombol penutup yang lazim
+/// (Mulai/Tutup/OK/dll.). Masih ada sesudahnya = job berhenti
+/// dengan pesan yang bisa ditindaklanjuti pemilik akun.
+fn guard_no_popup(ctx: &mut Ctx) -> Result<(), String> {
+    let Some(text) = visible_dialog(ctx) else {
+        return Ok(());
+    };
+    ctx.log(&format!(
+        "popup terdeteksi menutupi layar: \"{text}\" - mencoba menutupnya"
+    ));
+    // Jalur 1: carousel log perubahan di dalam iframe.
+    let state_script = "(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return JSON.stringify({found:false});const r=d.getBoundingClientRect();const mb=[...d.querySelectorAll('button')].find(e=>(e.textContent||'').trim()==='Mulai');let mp=null;if(mb){const q=mb.getBoundingClientRect();if(q.width>0)mp={disabled:!!mb.disabled,x:q.x+q.width/2,y:q.y+q.height/2};}return JSON.stringify({found:true,dx:r.x,dy:r.y,dw:r.width,dh:r.height,iframe:!!d.querySelector('iframe'),mulai:mp});})()";
+    if let Ok(st) = ctx.eval(state_script) {
+        let is_carousel = st.get("iframe").and_then(|v| v.as_bool()) == Some(true)
+            && st.get("mulai").map(|m| !m.is_null()).unwrap_or(false);
+        if is_carousel {
+            for _ in 0..6 {
+                let Ok(st) = ctx.eval(state_script) else { break };
+                if st.get("found").and_then(|v| v.as_bool()) != Some(true) {
+                    break;
+                }
+                let m = &st["mulai"];
+                if m.get("disabled").and_then(|v| v.as_bool()) == Some(false) {
+                    let mp = serde_json::json!({"found": true, "x": m["x"], "y": m["y"]});
+                    let _ = ctx.click_pt(&mp, "Mulai (popup)", "flow_popup_blocked");
+                    sleep_ms(1500);
+                    break;
+                }
+                let (dx, dy, dw, dh) = (
+                    st["dx"].as_f64().unwrap_or(0.0),
+                    st["dy"].as_f64().unwrap_or(0.0),
+                    st["dw"].as_f64().unwrap_or(0.0),
+                    st["dh"].as_f64().unwrap_or(0.0),
+                );
+                let pill = serde_json::json!({"found": true, "x": dx + dw * 0.735, "y": dy + dh * 0.878});
+                let _ = ctx.click_pt(&pill, "panah popup", "flow_popup_blocked");
+                ctx.log("popup: halaman dibalik lewat panah di dalam iframe");
+                sleep_ms(1200);
+            }
+        }
+    }
+    if visible_dialog(ctx).is_none() {
+        ctx.log("popup berhasil ditutup otomatis - job dilanjutkan");
+        return Ok(());
+    }
+    // Jalur 2: tombol penutup lazim.
+    let btn = ctx.eval(&script(
+        "(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return {found:false};const ok=['mulai','tutup','close','ok','oke','mengerti','nanti saja','lewati','got it','dismiss','selesai'];const b=[...d.querySelectorAll('button')].find(e=>{const t=((e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim().toLowerCase();return ok.some(w=>t===w||t.startsWith(w+' '));});return b?{found:true,...pt(b)}:{found:false};})()",
+    ));
+    if let Ok(b) = btn {
+        if point(&b).is_some() {
+            let _ = ctx.click_pt(&b, "tombol penutup popup", "flow_popup_blocked");
+            sleep_ms(1500);
+        }
+    }
+    match visible_dialog(ctx) {
+        None => {
+            ctx.log("popup berhasil ditutup otomatis - job dilanjutkan");
+            Ok(())
+        }
+        Some(t) => Err(popup_blocked_error(&t)),
+    }
+}
+
+fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
+    let has_editor = bool_script("!!document.querySelector('div[role=\"textbox\"]')");
+    if ctx.wait_for(&has_editor, 60, 800) {
+        ctx.log("editor proyek sudah terbuka");
+        return Ok(());
+    }
+    let card = ctx
+        .eval(&script(
+            "(()=>{const a=document.querySelector('a[href^=\"/project/\"]');return pt(a)?{found:true,...pt(a)}:{found:false};})()",
+        ))
+        .map_err(|e| format!("flow_page_load_failed: {e}"))?;
+    if point(&card).is_some() {
+        ctx.click_pt(&card, "kartu proyek pertama", "flow_page_load_failed")?;
+    } else {
+        let create = ctx
+            .eval(&script(
+                "(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').includes('Create with Google Flow'));return pt(b)?{found:true,...pt(b)}:{found:false};})()",
+            ))
+            .map_err(|e| format!("flow_page_load_failed: {e}"))?;
+        ctx.click_pt(&create, "Create with Google Flow", "flow_page_load_failed")?;
+    }
+    if ctx.wait_for(&has_editor, 30, 800) {
+        ctx.log("editor terbuka");
+        return Ok(());
+    }
+    Err("flow_page_load_failed: kotak prompt tidak muncul (akun belum login Google/Flow?)".to_string())
+}
+
+/// Deteksi peringatan "aktivitas tidak biasa": pola teks yang
+/// sama seperti flow_script v2.8. Bila kena: karantina akun di
+/// server + hentikan job dengan kode account_warned.
+fn abort_if_warned(app: &AppHandle, ctx: &mut Ctx, di: &str) -> Result<(), String> {
+    let v = ctx
+        .eval(
+            "(()=>{const t=(document.body&&document.body.innerText)||'';const low=t.toLowerCase();const pats=['aktivitas yang tidak biasa','unusual activity'];for(const p of pats){const ix=low.indexOf(p);if(ix>=0)return JSON.stringify({warned:true,snippet:t.slice(Math.max(0,ix-30),ix+90).replace(/\\s+/g,' ').trim()});}return JSON.stringify({warned:false});})()",
+        )
+        .unwrap_or(serde_json::Value::Null);
+    if v.get("warned").and_then(|x| x.as_bool()) == Some(true) {
+        let snippet = v
+            .get("snippet")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        ctx.log(&format!("PERINGATAN AKUN terdeteksi ({di}): {snippet}"));
+        automation_store::quarantine_account(app, &ctx.account_id, "account_warned", &snippet);
+        return Err(format!("account_warned: {snippet}"));
+    }
+    Ok(())
+}
+
+// ============================================================
+// Setelan generate
+// ============================================================
+
+fn open_settings(ctx: &mut Ctx) -> Result<(), String> {
+    let radios = bool_script("!!document.querySelector('button[role=\"radio\"]')");
+    if ctx.eval(&radios).map(|v| v.as_bool() == Some(true)).unwrap_or(false) {
+        return Ok(());
+    }
+    let btn = ctx
+        .eval(&script(
+            "(()=>{const s=byAria('Pemicu setelan')||byAria('settings');return pt(s)?{found:true,...pt(s)}:{found:false};})()",
+        ))
+        .map_err(|e| format!("flow_settings_failed: {e}"))?;
+    ctx.click_pt(&btn, "tombol setelan", "flow_settings_failed")?;
+    if ctx.wait_for(&radios, 8, 400) {
+        sleep_ms(400);
+        return Ok(());
+    }
+    if let Some(t) = visible_dialog(ctx) {
+        return Err(popup_blocked_error(&t));
+    }
+    Err("flow_settings_failed: panel setelan tidak tampil".to_string())
+}
+
+fn close_settings(ctx: &mut Ctx) {
+    if let Ok(btn) = ctx.eval(&script(
+        "(()=>{const s=byAria('Pemicu setelan')||byAria('settings');return pt(s)?{found:true,...pt(s)}:{found:false};})()",
+    )) {
+        if point(&btn).is_some() {
+            let _ = ctx.click_pt(&btn, "tombol setelan (tutup)", "flow_settings_failed");
+            sleep_ms(600);
+        }
+    }
+}
+
+/// Klik radio setelan berteks `part` bila belum tercentang,
+/// lalu verifikasi. Maks 2 percobaan klik (klik bisa tertelan
+/// animasi panel, pelajaran dari driver Vids).
+fn pick_radio(ctx: &mut Ctx, part: &str, label: &str) -> Result<(), String> {
+    let part_json = serde_json::json!(part).to_string();
+    let state = |ctx: &Ctx| -> (bool, Option<(f64, f64)>) {
+        let v = ctx
+            .eval(&script(&format!(
+                "(()=>{{const r=radioByText({part_json});if(!r)return {{checked:false,found:false}};const p=pt(r);return {{checked:r.getAttribute('aria-checked')==='true',found:!!p,...(p||{{}})}};}})()"
+            )))
+            .unwrap_or(serde_json::Value::Null);
+        (
+            v.get("checked").and_then(|x| x.as_bool()).unwrap_or(false),
+            point(&v),
+        )
+    };
+    let (checked, pt_opt) = state(ctx);
+    if checked {
+        ctx.log(&format!("setelan {label}: sudah terpilih"));
+        return Ok(());
+    }
+    let mut target = pt_opt;
+    for attempt in 1..=2 {
+        let (x, y) = target.ok_or_else(|| {
+            format!("flow_settings_failed: radio {label} tidak ditemukan")
+        })?;
+        ctx.click(x, y, &format!("radio {label}"), "flow_settings_failed")?;
+        jsleep(600, 1400);
+        let (checked2, pt2) = state(ctx);
+        if checked2 {
+            ctx.log(&format!("setelan {label}: terpilih"));
+            return Ok(());
+        }
+        target = pt2;
+        if attempt == 1 {
+            ctx.log(&format!("setelan {label}: klik pertama belum tercentang, ulangi"));
+        }
+    }
+    Err(format!("flow_settings_failed: radio {label} tidak tercentang sesudah 2x klik"))
+}
+
+/// Pilih model lewat tombol "rangkaian model" + menu.
+fn pick_model(ctx: &mut Ctx, name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    let name_json = serde_json::json!(name).to_string();
+    let btn = ctx
+        .eval(&script(&format!(
+            "(()=>{{const b=byAria('rangkaian model');if(!b)return {{found:false}};const p=pt(b);return {{found:!!p,has:(b.innerText||'').includes({name_json}),...(p||{{}})}};}})()"
+        )))
+        .map_err(|e| format!("flow_settings_failed: {e}"))?;
+    if btn.get("has").and_then(|v| v.as_bool()) == Some(true) {
+        ctx.log(&format!("model sudah {name}"));
+        return Ok(());
+    }
+    ctx.click_pt(&btn, "tombol model", "flow_settings_failed")?;
+    // Tunggu item menu model muncul, ambil titiknya.
+    let item_script = script(&format!(
+        "(()=>{{const items=[...document.querySelectorAll('[role=\"menuitem\"]')].filter(e=>(e.innerText||'').includes({name_json}));items.sort((a,b)=>a.innerText.length-b.innerText.length);const it=items[0];const p=pt(it);return p?{{found:true,...p}}:{{found:false}};}})()"
+    ));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Ok(v) = ctx.eval(&item_script) {
+            if point(&v).is_some() {
+                ctx.click_pt(&v, &format!("model {name}"), "flow_settings_failed")?;
+                jsleep(600, 1400);
+                ctx.log(&format!("model dipilih: {name}"));
+                return Ok(());
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("flow_settings_failed: model {name} tidak ada di menu"));
+        }
+        sleep_ms(400);
+    }
+}
+
+/// Atur durasi: radio dulu (Omni 1.1/Veo), selain itu slider
+/// "Durasi" digeser dengan KLIK ASLI pada kotak thumb / relnya
+/// selangkah demi selangkah sambil membaca teks tampilan —
+/// padanan manual dari kalibrasi setter milik skrip, tanpa
+/// menyentuh nilai input secara sintetis.
+fn set_duration(ctx: &mut Ctx, dur: u32) -> Result<(), String> {
+    let label = format!("{dur} dtk");
+    // Jalur radio.
+    let radio_state = ctx
+        .eval(&script(&format!(
+            "(()=>{{const r=radioByText({});return {{exists:!!r,checked:r?r.getAttribute('aria-checked')==='true':false}};}})()",
+            serde_json::json!(label).to_string()
+        )))
+        .unwrap_or(serde_json::Value::Null);
+    if radio_state.get("checked").and_then(|v| v.as_bool()) == Some(true) {
+        ctx.log(&format!("durasi radio sudah {label}"));
+        return Ok(());
+    }
+    if radio_state.get("exists").and_then(|v| v.as_bool()) == Some(true) {
+        return pick_radio(ctx, &label, &format!("durasi {label}"));
+    }
+    // Jalur slider.
+    let probe = script(
+        "(()=>{const s=document.querySelector('input[type=\"range\"][aria-label=\"Durasi\"]');if(!s)return {found:false,display:durationDisplay()};const r=s.getBoundingClientRect();return {found:true,x:r.x,y:r.y,w:r.width,h:r.height,min:parseInt(s.min,10),max:parseInt(s.max,10),val:parseInt(s.value,10),display:durationDisplay()};})()",
+    );
+    let mut seen: Vec<i64> = Vec::new();
+    for _ in 0..24 {
+        let v = ctx.eval(&probe).map_err(|e| format!("flow_settings_failed: {e}"))?;
+        if v.get("found").and_then(|x| x.as_bool()) != Some(true) {
+            return Err("flow_settings_failed: slider Durasi tidak ditemukan".to_string());
+        }
+        let display = v.get("display").and_then(|x| x.as_i64());
+        if let Some(d) = display {
+            if !seen.contains(&d) {
+                seen.push(d);
+            }
+            if d == dur as i64 {
+                ctx.log(&format!("durasi slider terverifikasi: {dur} dtk"));
+                return Ok(());
+            }
+        }
+        let (x, y, w, min, max, val) = (
+            v.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            v.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            v.get("w").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            v.get("min").and_then(|x| x.as_i64()).unwrap_or(0),
+            v.get("max").and_then(|x| x.as_i64()).unwrap_or(0),
+            v.get("val").and_then(|x| x.as_i64()).unwrap_or(0),
+        );
+        let cur = display.unwrap_or(val);
+        let cy = y + v.get("h").and_then(|x| x.as_f64()).unwrap_or(0.0) / 2.0;
+        let click_x = if w <= 64.0 {
+            // Kotak thumb sempit (pola Material seperti Vids):
+            // klik tepi kanan = +1 langkah, tepi kiri = -1.
+            if cur < dur as i64 { x + w - 2.0 } else { x + 2.0 }
+        } else {
+            // Rel lebar: klik posisi indeks sasaran +-1 langkah.
+            let target_val = if cur < dur as i64 { val + 1 } else { val - 1 }.clamp(min, max);
+            if max <= min {
+                return Err("flow_settings_failed: rentang slider Durasi tidak sah".to_string());
+            }
+            x + w * ((target_val - min) as f64 / (max - min) as f64)
+        };
+        ctx.click(click_x, cy, "slider durasi", "flow_settings_failed")?;
+        jsleep(500, 800);
+    }
+    Err(format!(
+        "flow_settings_failed: durasi {dur} dtk tidak tersedia di slider akun ini (pilihan terbaca: {} dtk)",
+        seen.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")
+    ))
+}
+
+/// Pastikan mode Agen Flow MATI sebelum menyentuh setelan.
+/// Terbukti live 2026-12-05 (Qihanreyus): selama agen aktif,
+/// chip 'Pemicu setelan' TIDAK ADA di komposer — tempatnya
+/// digantikan tombol 'Setelan agen' dan panel obrolan agen —
+/// jadi pemilih model/rasio/resolusi tidak bisa muncul sama
+/// sekali. Mematikan agen (klik tombol 'Agen Flow' sampai
+/// ikonnya 'spark_off') mengembalikan komposer klasik beserta
+/// chip setelannya. Keadaan terbaca dari teks tombol agen:
+/// mengandung 'spark_off' = mati; 'spark' polos = menyala.
+fn ensure_agent_off(ctx: &mut Ctx) -> Result<(), String> {
+    let probe = "(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'')==='Agen Flow');if(!b)return JSON.stringify({found:false});const t=b.textContent||'';const r=b.getBoundingClientRect();return JSON.stringify({found:true,on:!t.includes('spark_off'),pt:(r.width>0&&r.height>0)?{x:r.x+r.width/2,y:r.y+r.height/2}:null});})()";
+    let v = ctx.eval(probe).map_err(|e| format!("flow_settings_failed: {e}"))?;
+    if v.get("found").and_then(|x| x.as_bool()) != Some(true) {
+        // Tombol agen tidak ada (varian UI lain) — lanjut saja;
+        // open_settings menilai dari ada/tidaknya radio.
+        return Ok(());
+    }
+    if v.get("on").and_then(|x| x.as_bool()) != Some(true) {
+        return Ok(());
+    }
+    let pt = v.get("pt").cloned().unwrap_or(serde_json::Value::Null);
+    ctx.click_pt(&pt, "Agen Flow", "flow_settings_failed")?;
+    ctx.log("agen Flow dimatikan (mengembalikan chip setelan klasik)");
+    let flipped = ctx.wait_for(
+        "(()=>JSON.stringify([...document.querySelectorAll('button')].some(e=>(e.getAttribute('aria-label')||'')==='Pemicu setelan')||(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'')==='Agen Flow');return b?(b.textContent||'').includes('spark_off'):false;})()))()",
+        6,
+        400,
+    );
+    if !flipped {
+        return Err(
+            "flow_settings_failed: agen Flow tidak mau mati (chip setelan tidak muncul)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn apply_settings(ctx: &mut Ctx, job: &Job, params: &Params) -> Result<(), String> {
+    ensure_agent_off(ctx)?;
+    open_settings(ctx)?;
+    pick_radio(ctx, "Video", "jenis Video")?;
+    if job.mode == "assets_to_video" {
+        pick_radio(ctx, "Bahan", "sub-mode Bahan")?;
+    }
+    pick_model(ctx, &params.model)?;
+    // Radio rasio berteks rasio itu sendiri ("9:16"/"16:9",
+    // terbukti dari dump panel live 2026-12-04 21:57) — sama
+    // seperti flow_script; JANGAN petakan ke Potret/Lanskap
+    // (itu label Google Vids, bukan Flow — kesalahan uji
+    // pertama driver di Gisanvutin).
+    if !params.ratio.is_empty() {
+        pick_radio(ctx, &params.ratio, &format!("rasio {}", params.ratio))?;
+    }
+    if !params.resolution.is_empty() {
+        pick_radio(ctx, &params.resolution, &format!("resolusi {}", params.resolution))?;
+    }
+    set_duration(ctx, params.duration)?;
+    pick_radio(ctx, &format!("x{}", params.count), &format!("jumlah x{}", params.count))?;
+    Ok(())
+}
+
+// ============================================================
+// Kredit Flow (port readCreditBalance/creditCostNow v2.17)
+// ============================================================
+
+const CREDIT_HELPERS: &str = r#"
+const costNow=()=>{const el=document.querySelector('flow-credit-cost-label');if(!el)return null;const m=/(\d+)\s*kredit/i.exec((el.textContent||'').replace(/\s+/g,' '));return m?parseInt(m[1],10):null;};
+const balanceSpan=()=>{const panel=document.querySelector('flow-account-panel');if(!panel)return null;const els=panel.querySelectorAll('span, div');for(let i=0;i<els.length;i++){if(els[i].children.length>0)continue;const t=(els[i].textContent||'').replace(/\s+/g,' ').trim();if(/^\d+\s*kredit Google Flow$/i.test(t))return els[i];}return null;};
+const panelVisible=()=>{const s=balanceSpan();if(!s)return false;const r=s.getBoundingClientRect();return r.width>0&&r.height>0;};
+"#;
+
+fn read_credit_cost(ctx: &mut Ctx) -> Option<i64> {
+    let v = ctx
+        .eval(&format!(
+            "(()=>{{ {CREDIT_HELPERS} return JSON.stringify({{cost:costNow()}}); }})()"
+        ))
+        .ok()?;
+    v.get("cost").and_then(|x| x.as_i64())
+}
+
+/// Buka panel akun, baca saldo + jam refresh, tutup lagi.
+/// Mengembalikan (saldo, jam refresh) atau None bila gagal baca
+/// (kegagalan baca tidak menggagalkan job — pola skrip).
+fn read_credit_balance(ctx: &mut Ctx) -> Option<(i64, String)> {
+    let visible = |ctx: &Ctx| -> bool {
+        ctx.eval(&format!(
+            "(()=>{{ {CREDIT_HELPERS} return JSON.stringify(panelVisible()); }})()"
+        ))
+        .map(|v| v.as_bool() == Some(true))
+        .unwrap_or(false)
+    };
+    let mut opened = false;
+    if !visible(ctx) {
+        let av = ctx
+            .eval("(()=>{const av=document.querySelector('[aria-label=\"Detail akun\"]');if(!av)return JSON.stringify({found:false});const r=av.getBoundingClientRect();if(r.width<=0||r.height<=0)return JSON.stringify({found:false});return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()")
+            .ok()?;
+        if point(&av).is_none() {
+            ctx.log("kredit: tombol Detail akun tidak ditemukan");
+            return None;
+        }
+        if ctx.click_pt(&av, "avatar Detail akun", "flow_credits").is_err() {
+            return None;
+        }
+        opened = true;
+        let vis_script = format!(
+            "(()=>{{ {CREDIT_HELPERS} return JSON.stringify(panelVisible()); }})()"
+        );
+        if !ctx.wait_for(&vis_script, 6, 400) {
+            ctx.log("kredit: panel akun tidak tampil");
+            return None;
+        }
+    }
+    let read = ctx
+        .eval(&format!(
+            "(()=>{{ {CREDIT_HELPERS} const span=balanceSpan();let balance=null;if(span){{const m=/^(\\d+)\\s*kredit Google Flow$/i.exec((span.textContent||'').replace(/\\s+/g,' ').trim());if(m)balance=parseInt(m[1],10);}}let refresh='';const panel=document.querySelector('flow-account-panel');if(panel){{const rm=/Kredit diperbarui setiap hari pukul\\s*([\\d.]+)/i.exec((panel.textContent||'').replace(/\\s+/g,' '));if(rm)refresh=rm[1];}}return JSON.stringify({{balance:balance,refresh:refresh}}); }})()"
+        ))
+        .ok()?;
+    let balance = read.get("balance").and_then(|x| x.as_i64());
+    let refresh = read
+        .get("refresh")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    if opened {
+        // Tutup panel: tombol tutup di dalam panel, atau klik
+        // avatar sekali lagi (pola skrip).
+        let close = ctx
+            .eval("(()=>{const panel=document.querySelector('flow-account-panel');if(!panel)return JSON.stringify({found:false});const btns=panel.querySelectorAll('button, [role=\"button\"]');for(let i=0;i<btns.length;i++){const bt=(btns[i].textContent||'').trim().toLowerCase();const ba=(btns[i].getAttribute('aria-label')||'').toLowerCase();if(bt==='close'||ba.includes('tutup')||ba.includes('close')){const r=btns[i].getBoundingClientRect();if(r.width>0&&r.height>0)return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});}}return JSON.stringify({found:false});})()")
+            .unwrap_or(serde_json::Value::Null);
+        if point(&close).is_some() {
+            let _ = ctx.click_pt(&close, "tutup panel akun", "flow_credits");
+        } else if let Ok(av2) = ctx.eval("(()=>{const av=document.querySelector('[aria-label=\"Detail akun\"]');if(!av)return JSON.stringify({found:false});const r=av.getBoundingClientRect();return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()") {
+            let _ = ctx.click_pt(&av2, "avatar Detail akun (tutup)", "flow_credits");
+        }
+        sleep_ms(500);
+    }
+    match balance {
+        Some(b) => {
+            ctx.log(&format!(
+                "kredit: saldo terbaca {b} kredit{}",
+                if refresh.is_empty() { String::new() } else { format!(" (refresh pukul {refresh})") }
+            ));
+            Some((b, refresh))
+        }
+        None => {
+            ctx.log("kredit: saldo GAGAL terbaca");
+            None
+        }
+    }
+}
+
+// ============================================================
+// Bahan: gerbang komposer + picker (port uploadViaPicker,
+// selectAndAdd, pickerSearch v2.21-v2.27)
+// ============================================================
+
+fn composer_imgs(ctx: &Ctx) -> Result<Vec<String>, String> {
+    let v = ctx.eval(&script("composerImgs()"))?;
+    Ok(v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Pasang penjaga dialog berkas (pengecualian suntikan yang
+/// dinyatakan di kepala berkas): menahan dialog file OS saat
+/// input berkas diklik, supaya CDP bisa memasang berkas ke
+/// input yang dibuat tombol "Upload media". Idempoten.
+fn install_guard(ctx: &mut Ctx) {
+    let _ = ctx.eval(
+        "(()=>{if(window.__dlgGuard)return JSON.stringify({ok:true,already:true});window.__dlgGuard=true;document.addEventListener('click',e=>{const t=e.target;if(t&&t.tagName==='INPUT'&&t.type==='file'){e.preventDefault();e.stopPropagation();}},true);return JSON.stringify({ok:true});})()",
+    );
+    ctx.log("penjaga dialog berkas terpasang");
+}
+
+/// Titik opsi picker untuk aset `name` (atau yang src-nya
+/// `want_src` bila diketahui), opsional digulir ke tengah
+/// viewport dulu. Mengembalikan {src, x, y, text}.
+fn option_point(
+    ctx: &Ctx,
+    name: &str,
+    want_src: &str,
+    scroll: bool,
+) -> Option<(String, f64, f64, String)> {
+    let main = format!(
+        "(()=>{{let el=null;const want={want};if(want){{el=pickerOptions().find(e=>optionSrc(e)===want)||null;}}if(!el)el=findOptionFor({name});if(!el)return {{found:false}};{scroll_js}const p=pt(el);if(!p)return {{found:false}};return {{found:true,...p,src:optionSrc(el),text:ctext(el)}};}})()",
+        want = serde_json::json!(want_src).to_string(),
+        name = serde_json::json!(name).to_string(),
+        scroll_js = if scroll {
+            "try{el.scrollIntoView({block:'center'});}catch(e){}"
+        } else {
+            ""
+        },
+    );
+    let v = ctx.eval(&script(&main)).ok()?;
+    let (x, y) = point(&v)?;
+    Some((
+        v.get("src").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        x,
+        y,
+        v.get("text").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+    ))
+}
+
+enum SearchOutcome {
+    Found(String), // src aset yang ketemu (matang, bukan "Mengupload")
+    Empty,         // tersaring kosong = aset belum ada
+    NoField,       // kolom pencarian tidak tersedia
+}
+
+/// Ketik nama di "Telusuri aset" dengan paste asli lalu tunggu
+/// saringan stabil (port pickerSearch).
+fn picker_search(ctx: &mut Ctx, name: &str) -> SearchOutcome {
+    // Titik kolom dibaca dengan pengulangan singkat: picker
+    // yang baru terbuka bisa belum merender kolomnya pada
+    // bacaan pertama (satu bacaan gagal tidak berarti kolom
+    // tidak ada).
+    let input_script = "(()=>{const i=document.querySelector('input[aria-label=\"Telusuri aset\"]');if(!i)return JSON.stringify({found:false});const r=i.getBoundingClientRect();if(r.width<=0||r.height<=0)return JSON.stringify({found:false});return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()";
+    let mut input = serde_json::Value::Null;
+    let input_deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        input = ctx.eval(input_script).unwrap_or(serde_json::Value::Null);
+        if point(&input).is_some() || Instant::now() >= input_deadline {
+            break;
+        }
+        sleep_ms(400);
+    }
+    if point(&input).is_none() {
+        return SearchOutcome::NoField;
+    }
+    if ctx.click_pt(&input, "kolom Telusuri aset", "flow_upload_failed").is_err() {
+        return SearchOutcome::NoField;
+    }
+    // Pilih isi lama lalu timpa dengan paste (pola manual).
+    let _ = ctx.eval("(()=>{const i=document.querySelector('input[aria-label=\"Telusuri aset\"]');if(i){i.focus();i.select();}return JSON.stringify({ok:true});})()");
+    if ctx.paste(name, "flow_upload_failed").is_err() {
+        return SearchOutcome::NoField;
+    }
+    let mut empty_polls = 0;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        sleep_ms(400);
+        let v = ctx
+            .eval(&script(&format!(
+                "(()=>{{const m=findOptionFor({});const n=pickerOptions().length;if(m&&ctext(m).indexOf('Mengupload')<0)return {{state:'found',src:optionSrc(m)}};return {{state:'wait',n:n}};}})()",
+                serde_json::json!(name).to_string()
+            )))
+            .unwrap_or(serde_json::Value::Null);
+        if v.get("state").and_then(|s| s.as_str()) == Some("found") {
+            return SearchOutcome::Found(
+                v.get("src").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+            );
+        }
+        if v.get("n").and_then(|n| n.as_i64()) == Some(0) {
+            empty_polls += 1;
+            if empty_polls >= 3 {
+                return SearchOutcome::Empty;
+            }
+        } else {
+            empty_polls = 0;
+        }
+        if Instant::now() >= deadline {
+            return SearchOutcome::Empty;
+        }
+    }
+}
+
+fn picker_clear_search(ctx: &mut Ctx) {
+    let input = ctx
+        .eval("(()=>{const i=document.querySelector('input[aria-label=\"Telusuri aset\"]');if(!i||!i.value)return JSON.stringify({found:false});const r=i.getBoundingClientRect();if(r.width<=0||r.height<=0)return JSON.stringify({found:false});return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height/2});})()")
+        .unwrap_or(serde_json::Value::Null);
+    if point(&input).is_none() {
+        return;
+    }
+    if ctx.click_pt(&input, "kolom Telusuri aset (bersihkan)", "flow_upload_failed").is_ok() {
+        let _ = ctx.eval("(()=>{const i=document.querySelector('input[aria-label=\"Telusuri aset\"]');if(i){i.focus();i.select();}return JSON.stringify({ok:true});})()");
+        let _ = ctx.paste("", "flow_upload_failed");
+        sleep_ms(500);
+    }
+}
+
+/// Klik opsi aset lalu "Tambahkan ke perintah"; mengakui jalur
+/// klik-langsung-menempel (v2.27). Maks 3 percobaan.
+fn select_and_add(
+    ctx: &mut Ctx,
+    name: &str,
+    want_src: &str,
+    chips_before: usize,
+) -> Result<(), String> {
+    for attempt in 1..=3 {
+        if attempt > 1 {
+            let _ = picker_search(ctx, name);
+        }
+        let (_, x, y, _) = option_point(ctx, name, want_src, true)
+            .ok_or_else(|| format!("flow_upload_failed: aset tidak ditemukan di picker: {name}"))?;
+        sleep_ms(300);
+        ctx.click(x, y, &format!("opsi aset {name}"), "flow_upload_failed")?;
+        // Tunggu tombol Tambahkan aktif (bukti seleksi).
+        let add_script = script(
+            "(()=>{const b=[...document.querySelectorAll('button')].find(e=>ctext(e).includes('Tambahkan ke perintah'));if(!b||b.disabled||b.getAttribute('aria-disabled')==='true')return {found:false};const p=pt(b);return p?{found:true,...p}:{found:false};})()",
+        );
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut added = false;
+        loop {
+            if let Ok(v) = ctx.eval(&add_script) {
+                if point(&v).is_some() {
+                    ctx.click_pt(&v, "Tambahkan ke perintah", "flow_upload_failed")?;
+                    ctx.log(&format!(
+                        "Tambahkan ke perintah diklik untuk: {name}{}",
+                        if attempt > 1 { format!(" (percobaan ke-{attempt})") } else { String::new() }
+                    ));
+                    sleep_ms(1200);
+                    added = true;
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            sleep_ms(350);
+        }
+        if added {
+            return Ok(());
+        }
+        // Klik opsi kadang langsung menempelkan aset tanpa tombol
+        // Tambahkan — chip bertambah berarti berhasil.
+        if composer_imgs(ctx).map(|c| c.len() > chips_before).unwrap_or(false) {
+            ctx.log(&format!("klik langsung menempelkan aset tanpa tombol Tambahkan: {name}"));
+            sleep_ms(800);
+            return Ok(());
+        }
+        ctx.log(&format!("klik belum menyeleksi {name} (percobaan {attempt}) - cari ulang elemen"));
+    }
+    Err(format!("flow_upload_failed: aset tidak terseleksi sesudah 3x klik: {name}"))
+}
+
+/// Jalur upload satu berkas: Upload media -> input -> CDP ->
+/// tunggu aset matang di picker. Mengembalikan src aset hasil.
+fn upload_one(ctx: &mut Ctx, name: &str, path: &str) -> Result<String, String> {
+    // Potret src yang sudah ada: hanya aset ber-src BARU yang
+    // boleh dianggap hasil unggahan berkas ini (v2.20).
+    let before = ctx
+        .eval(&script(
+            "(()=>pickerOptions().map(e=>optionSrc(e)))()",
+        ))
+        .map(|v| {
+            v.as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    // Tunggu tombol Upload media benar-benar tampil (maks
+    // 10 dtk, paritas waitFor skrip) — satu bacaan sesaat bisa
+    // mendahului render picker.
+    let up_script = script(
+        "(()=>{const b=[...document.querySelectorAll('button')].find(e=>ctext(e).includes('Upload media'));const p=pt(b);return p?{found:true,...p}:{found:false};})()",
+    );
+    let up_deadline = Instant::now() + Duration::from_secs(10);
+    let mut up = serde_json::Value::Null;
+    loop {
+        up = ctx
+            .eval(&up_script)
+            .map_err(|e| format!("flow_upload_failed: {e}"))?;
+        if point(&up).is_some() || Instant::now() >= up_deadline {
+            break;
+        }
+        sleep_ms(400);
+    }
+    ctx.click_pt(&up, "Upload media", "flow_upload_failed")?;
+    let has_input = bool_script("!!document.querySelector('input[type=\"file\"]')");
+    if !ctx.wait_for(&has_input, 10, 400) {
+        return Err("flow_upload_failed: input file tidak muncul sesudah Upload media".to_string());
+    }
+    wry_cdp::upload_files(
+        &ctx.app,
+        ctx.account_id.clone(),
+        vec![path.to_string()],
+        None,
+    )
+    .map_err(|e| format!("flow_upload_failed: {e}"))?;
+    ctx.log(&format!("file dikirim ke input: {name} - menunggu aset muncul"));
+    // Tunggu opsi matang: berdasarkan nama, atau src baru.
+    let before_json = serde_json::json!(before).to_string();
+    let name_json = serde_json::json!(name).to_string();
+    let probe = script(&format!(
+        "(()=>{{const now=pickerOptions();const byName=findOptionFor({name_json},now);if(byName&&ctext(byName).indexOf('Mengupload')<0)return {{found:true,src:optionSrc(byName),text:ctext(byName)}};const before={before_json};const fresh=now.find(e=>{{const s=optionSrc(e);return s&&before.indexOf(s)<0&&ctext(e).indexOf('Mengupload')<0;}});if(fresh)return {{found:true,src:optionSrc(fresh),text:ctext(fresh)}};return {{found:false}};}})()"
+    ));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Ok(v) = ctx.eval(&probe) {
+            if v.get("found").and_then(|x| x.as_bool()) == Some(true) {
+                let src = v.get("src").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                ctx.log(&format!(
+                    "aset unggahan muncul: {}",
+                    v.get("text").and_then(|s| s.as_str()).unwrap_or("")
+                ));
+                return Ok(src);
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "flow_upload_failed: aset hasil unggahan tidak muncul: {name}"
+            ));
+        }
+        sleep_ms(800);
+    }
+}
+
+/// Pastikan picker bahan terbuka, dengan klik terverifikasi
+/// pada tombol tambah bahan. Klik tunggal bisa tertelan
+/// transisi panel (terbukti pada uji driver pertama 2026-12-04
+/// 22:23: picker tidak terbuka sama sekali dan langkah upload
+/// gagal membaca tombol Upload media; klik ulang via API
+/// sesudahnya membuka picker dengan normal) — jadi pembukaan
+/// diverifikasi dari bukti picker (kolom Telusuri aset /
+/// tombol Upload media / opsi) dan klik diulang sampai 3x.
+fn ensure_picker_open(ctx: &mut Ctx) -> Result<(), String> {
+    let picker_evidence = "(()=>JSON.stringify(!!(document.querySelector('input[aria-label=\"Telusuri aset\"]')||document.querySelectorAll('[role=\"option\"]').length>0||[...document.querySelectorAll('button')].some(e=>(e.textContent||'').includes('Upload media')))))()";
+    let already = ctx
+        .eval(picker_evidence)
+        .map(|v| v.as_bool() == Some(true))
+        .unwrap_or(false);
+    if already {
+        return Ok(());
+    }
+    for attempt in 1..=3 {
+        let add = ctx
+            .eval(&script(
+                "(()=>{const b=byAria('Tambahkan bahan');const p=pt(b);return p?{found:true,...p}:{found:false};})()",
+            ))
+            .map_err(|e| format!("flow_upload_failed: {e}"))?;
+        ctx.click_pt(&add, "Tambahkan bahan", "flow_upload_failed")?;
+        if ctx.wait_for(picker_evidence, 8, 400) {
+            return Ok(());
+        }
+        ctx.log(&format!(
+            "picker belum terbuka sesudah klik ke-{attempt} - klik ulang"
+        ));
+    }
+    if let Some(t) = visible_dialog(ctx) {
+        return Err(popup_blocked_error(&t));
+    }
+    Err(
+        "flow_upload_failed: picker tidak terbuka sesudah 3x klik Tambahkan bahan"
+            .to_string(),
+    )
+}
+
+/// Tempel semua bahan job ke komposer, satu berkas per siklus,
+/// dengan verifikasi jumlah + identitas chip per berkas.
+fn attach_files(ctx: &mut Ctx, files: &[(String, String)]) -> Result<(), String> {
+    let start_chips = composer_imgs(ctx)?;
+    if !start_chips.is_empty() {
+        // Komposer tidak kosong: lanjut hanya bila isinya persis
+        // bahan job ini dengan urutan yang sama (v2.24/v2.25).
+        let got = ctx.eval(&script(
+            "(()=>{const chips=composerImgs();const names=galleryNameByBlob();return {got:chips.map(s=>names[blobIdOf(s)]||null)};})()",
+        ))?;
+        let got_names: Vec<Option<String>> = got
+            .get("got")
+            .and_then(|g| g.as_array())
+            .map(|a| {
+                a.iter()
+                    .map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let matches = got_names.len() == files.len()
+            && got_names
+                .iter()
+                .zip(files.iter())
+                .all(|(g, (name, _))| g.as_deref() == Some(name.as_str()));
+        if matches {
+            ctx.log("bahan sudah lengkap di komposer dengan urutan cocok - tempel dilewati");
+            log_composer_order(ctx, files);
+            return Ok(());
+        }
+        return Err(
+            "flow_composer_dirty: komposer tidak kosong dan isinya tidak cocok dengan bahan job - bersihkan komposer atau buka proyek baru"
+                .to_string(),
+        );
+    }
+
+    ensure_picker_open(ctx)?;
+    install_guard(ctx);
+
+    let start_count = start_chips.len();
+    for (fi, (name, path)) in files.iter().enumerate() {
+        // Picker MENUTUP sesudah tiap tempel (perilaku Flow);
+        // siklus berkas berikutnya wajib membukanya lagi —
+        // persis disiplin uploadViaPicker skrip. Tanpa ini
+        // berkas ke-2 selalu gagal di tombol Upload media
+        // (terbukti uji driver 22:23 dan 22:52: berkas pertama
+        // selalu tertempel, job selalu mati di berkas kedua).
+        ensure_picker_open(ctx)?;
+        let chips_before = composer_imgs(ctx)?;
+        let mut want_src = String::new();
+        match picker_search(ctx, name) {
+            SearchOutcome::Found(src) => {
+                ctx.log(&format!("ditemukan lewat Telusuri aset, dipakai ulang: {name}"));
+                want_src = src;
+                select_and_add(ctx, name, &want_src, chips_before.len())?;
+            }
+            outcome => {
+                if let SearchOutcome::NoField = outcome {
+                    // Tanpa kolom pencarian: pindai daftar penuh.
+                    if let Some((src, _, _, text)) = option_point(ctx, name, "", false) {
+                        ctx.log(&format!("aset sudah ada, dipakai ulang: {text}"));
+                        want_src = src;
+                        select_and_add(ctx, name, &want_src, chips_before.len())?;
+                        verify_attached(ctx, name, &want_src, &chips_before, start_count + fi + 1)?;
+                        picker_clear_search(ctx);
+                        continue;
+                    }
+                }
+                // Jalur upload berjalan di daftar penuh: bersihkan
+                // saringan dulu (v2.21).
+                picker_clear_search(ctx);
+                sleep_ms(800);
+                let new_src = upload_one(ctx, name, path)?;
+                want_src = new_src;
+                // Pilih dari daftar TERSARING seperti jalur pakai
+                // ulang (v2.22): kandidat di sana berkas yang sama.
+                match picker_search(ctx, name) {
+                    SearchOutcome::Found(src) => {
+                        ctx.log(&format!("hasil upload dipilih lewat Telusuri aset: {name}"));
+                        if !src.is_empty() {
+                            want_src = src;
+                        }
+                        sleep_ms(500);
+                        select_and_add(ctx, name, &want_src, chips_before.len())?;
+                    }
+                    _ => {
+                        ctx.log(&format!(
+                            "PERINGATAN: pencarian sesudah upload gagal untuk {name} - memilih dari daftar penuh"
+                        ));
+                        select_and_add(ctx, name, &want_src, chips_before.len())?;
+                    }
+                }
+            }
+        }
+        verify_attached(ctx, name, &want_src, &chips_before, start_count + fi + 1)?;
+        ctx.log(&format!("tertempel di komposer ({}/{}): {name}", fi + 1, files.len()));
+        picker_clear_search(ctx);
+    }
+    log_composer_order(ctx, files);
+    Ok(())
+}
+
+/// Verifikasi per berkas: jumlah chip mencapai sasaran DAN
+/// chip yang baru tertempel adalah aset yang dipilih (src sama
+/// persis). Tidak cocok = berhenti sebelum generate.
+fn verify_attached(
+    ctx: &mut Ctx,
+    name: &str,
+    want_src: &str,
+    chips_before: &[String],
+    target_count: usize,
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let now = composer_imgs(ctx)?;
+        if now.len() >= target_count {
+            if !want_src.is_empty() {
+                let fresh: Vec<&String> = now
+                    .iter()
+                    .filter(|s| !chips_before.contains(s))
+                    .collect();
+                if !fresh.is_empty() && !fresh.iter().any(|s| s.as_str() == want_src) {
+                    return Err(format!(
+                        "flow_upload_failed: aset tertempel TIDAK COCOK untuk {name} - job dihentikan sebelum generate"
+                    ));
+                }
+                if !fresh.is_empty() {
+                    ctx.log(&format!("identitas chip terverifikasi untuk: {name}"));
+                }
+            } else {
+                ctx.log(&format!("pemeriksaan identitas dilewati: src tidak terbaca untuk {name}"));
+            }
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "flow_upload_failed: gambar tidak tertempel di komposer: {name}"
+            ));
+        }
+        sleep_ms(500);
+    }
+}
+
+/// Catat susunan akhir chip komposer (kiri -> kanan) — penomoran
+/// referensi Flow mengikuti susunan ini (v2.14, diagnostik).
+fn log_composer_order(ctx: &mut Ctx, files: &[(String, String)]) {
+    let v = ctx.eval(&script(
+        "(()=>{let chips=[...document.querySelectorAll('img')].filter(im=>(im.alt||'')==='Gambar bahan');chips.sort((a,b)=>a.getBoundingClientRect().x-b.getBoundingClientRect().x);let srcs=chips.length>0?chips.map(im=>im.src||im.currentSrc||''):composerImgs();return {srcs:srcs};})()",
+    ));
+    if let Ok(v) = v {
+        let srcs: Vec<String> = v
+            .get("srcs")
+            .and_then(|s| s.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        // Susunan nama dibaca dari galeri (blob -> nama berkas).
+        let names = ctx
+            .eval(&script(
+                "(()=>{const names=galleryNameByBlob();return {map:names};})()",
+            ))
+            .ok();
+        let labels: Vec<String> = srcs
+            .iter()
+            .map(|s| {
+                let blob = s.split("/asb/").nth(1).and_then(|rest| rest.split('=').next()).unwrap_or("");
+                if let Some(n) = names
+                    .as_ref()
+                    .and_then(|n| n.get("map"))
+                    .and_then(|m| m.get(blob))
+                    .and_then(|x| x.as_str())
+                {
+                    return n.to_string();
+                }
+                // Cadangan: cocokkan dengan nama berkas job dari
+                // urutan tempel tidak bisa dipastikan di sini; pakai
+                // ekor src sebagai label diagnostik.
+                let _ = files;
+                format!("src:{}", &s[s.len().saturating_sub(12)..])
+            })
+            .collect();
+        ctx.log(&format!("susunan komposer (kiri->kanan): {}", labels.join(" | ")));
+    }
+}
+
+// ============================================================
+// Prompt + generate + unduh (port run() langkah 5-7 skrip)
+// ============================================================
+
+fn fill_prompt(ctx: &mut Ctx, prompt: &str) -> Result<(), String> {
+    let tb = ctx
+        .eval("(()=>{const tb=document.querySelector('div[role=\"textbox\"]');if(!tb)return JSON.stringify({found:false});const r=tb.getBoundingClientRect();if(r.width<=0||r.height<=0)return JSON.stringify({found:false});return JSON.stringify({found:true,x:r.x+r.width/2,y:r.y+r.height-10});})()")
+        .map_err(|e| format!("flow_prompt_failed: {e}"))?;
+    ctx.click_pt(&tb, "kotak prompt", "flow_prompt_failed")?;
+    sleep_ms(300);
+    // Pilih isi lama (operasi seleksi saja), lalu paste asli
+    // menimpa seleksi — perilaku yang sama seperti mengetik
+    // manual sesudah Ctrl+A.
+    let _ = ctx.eval("(()=>{const tb=document.querySelector('div[role=\"textbox\"]');if(tb){tb.focus();document.execCommand('selectAll',false,null);}return JSON.stringify({ok:true});})()");
+    ctx.paste(prompt, "flow_prompt_failed")?;
+    sleep_ms(600);
+    // Verifikasi baca-balik: panjang + kepala/ekor teks.
+    let want: String = prompt.chars().filter(|c| !c.is_whitespace()).collect();
+    let v = ctx
+        .eval("(()=>{const tb=document.querySelector('div[role=\"textbox\"]');return JSON.stringify({text:tb?(tb.textContent||''):''});})()")
+        .map_err(|e| format!("flow_prompt_failed: {e}"))?;
+    let got_raw = v.get("text").and_then(|t| t.as_str()).unwrap_or("");
+    let got: String = got_raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let head_ok = want.len() <= 40 || got.starts_with(&want[..40.min(want.len())]);
+    let tail_ok = want.len() <= 40 || got.ends_with(&want[want.len().saturating_sub(40)..]);
+    if got.len() < want.len().saturating_sub(4) || !head_ok || !tail_ok {
+        return Err(format!(
+            "flow_prompt_failed: teks prompt tidak terverifikasi (terbaca {} dari {} karakter tanpa spasi)",
+            got.len(),
+            want.len()
+        ));
+    }
+    ctx.log(&format!("prompt terisi dan terverifikasi ({} karakter)", prompt.len()));
+    Ok(())
+}
+
+fn pct_present(ctx: &Ctx) -> bool {
+    ctx.eval("(()=>{const m=(document.body.innerText||'').match(/\\d{1,3}\\s?%/g);return JSON.stringify({pct:m});})()")
+        .map(|v| v.get("pct").map(|p| !p.is_null()).unwrap_or(false))
+        .unwrap_or(false)
+}
+
+fn dir_snapshot(dir: &std::path::Path) -> std::collections::HashMap<String, u64> {
+    let mut out = std::collections::HashMap::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if let Ok(md) = e.metadata() {
+                if md.is_file() {
+                    out.insert(e.file_name().to_string_lossy().to_string(), md.len());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Tunggu berkas BARU yang ukurannya stabil di folder hasil —
+/// bukti unduhan benar-benar mendarat (perbaikan khas driver;
+/// skrip hanya tahu kliknya terkirim).
+fn wait_new_file(
+    dir: &std::path::Path,
+    before: &std::collections::HashMap<String, u64>,
+    timeout_secs: u64,
+) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut candidate: Option<(String, u64)> = None;
+    loop {
+        let now = dir_snapshot(dir);
+        let fresh: Vec<(String, u64)> = now
+            .iter()
+            .filter(|(name, size)| !before.contains_key(*name) && **size > 0)
+            .map(|(n, s)| (n.clone(), *s))
+            .collect();
+        if let Some((name, size)) = fresh.into_iter().next() {
+            match &candidate {
+                Some((cn, cs)) if *cn == name && *cs == size => return Some(name),
+                _ => candidate = Some((name, size)),
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        sleep(2);
+    }
+}
+
+/// Eval target unduh dari judul baru (port newTitleTargets).
+fn eval_new_targets(ctx: &Ctx, before_texts: &HashSet<String>) -> Vec<serde_json::Value> {
+    let before_obj: serde_json::Map<String, serde_json::Value> = before_texts
+        .iter()
+        .map(|t| (t.clone(), serde_json::Value::Bool(true)))
+        .collect();
+    let main = format!(
+        "(()=>{{const before={};const ts=newTitleTargets(before);return {{targets:ts.map(t=>({{title:t.title,opt:pt(t.opt),btn:pt(t.btn)}}))}};}})()",
+        serde_json::Value::Object(before_obj)
+    );
+    ctx.eval(&script(&main))
+        .ok()
+        .and_then(|v| v.get("targets").and_then(|t| t.as_array()).cloned())
+        .unwrap_or_default()
+}
+
+fn target_point(t: &serde_json::Value, key: &str) -> Option<(f64, f64)> {
+    let p = t.get(key)?;
+    if p.is_null() {
+        return None;
+    }
+    let x = p.get("x")?.as_f64()?;
+    let y = p.get("y")?.as_f64()?;
+    if x <= 0.0 || y <= 0.0 {
+        return None;
+    }
+    Some((x, y))
+}
+
+/// Potret item menu saat ini sebagai kunci teks@rect (identitas
+/// elemen tidak bertahan antar-eval; teks+posisi adalah padanan
+/// praktis dari Set elemen milik skrip).
+fn menu_keys(ctx: &Ctx) -> HashSet<String> {
+    let v = ctx
+        .eval("(()=>{const items=[...document.querySelectorAll('[role=\"menuitem\"]')].map(e=>{const r=e.getBoundingClientRect();return (e.innerText||'').trim()+'@'+Math.round(r.x)+','+Math.round(r.y)+','+Math.round(r.width)+','+Math.round(r.height);});return JSON.stringify({items:items});})()")
+        .unwrap_or(serde_json::Value::Null);
+    v.get("items")
+        .and_then(|i| i.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default()
+}
+
+/// Cari item menu yang BARU muncul (tidak ada di potret
+/// `before`) dan cocok dengan predikat teks: mode "exact" =
+/// teks persis, mode "want" = mengandung teks dicari.
+fn find_fresh_menu_item(
+    ctx: &Ctx,
+    before: &HashSet<String>,
+    mode: &str,
+    want: &str,
+) -> Option<(f64, f64)> {
+    let main = format!(
+        "(()=>{{const before=new Set({before});const items=[...document.querySelectorAll('[role=\"menuitem\"]')];const key=e=>{{const r=e.getBoundingClientRect();return (e.innerText||'').trim()+'@'+Math.round(r.x)+','+Math.round(r.y)+','+Math.round(r.width)+','+Math.round(r.height);}};let pool=items.filter(e=>!before.has(key(e)));if(pool.length===0)pool=items;let hit=null;if({mode}==='exact'){{hit=pool.find(e=>(e.innerText||'').trim()==={want});}}else if({mode}==='want'){{hit=pool.find(e=>(e.innerText||'').includes({want}));}}else{{hit=pool.find(e=>{{const t=e.innerText||'';return /download/i.test(t)&&!/proyek|project/i.test(t);}});}}if(!hit)return {{found:false}};const p=(()=>{{const r=hit.getBoundingClientRect();return r.width>0&&r.height>0?{{x:r.x+r.width/2,y:r.y+r.height/2}}:null;}})();return p?{{found:true,...p}}:{{found:false}};}})()",
+        before = serde_json::json!(before.iter().collect::<Vec<_>>()).to_string(),
+        mode = serde_json::json!(mode).to_string(),
+        want = serde_json::json!(want).to_string(),
+    );
+    let v = ctx.eval(&main).ok()?;
+    point(&v)
+}
+
+fn dismiss_menu(ctx: &Ctx) {
+    // Padanan Escape milik skrip untuk menutup menu yang salah.
+    let _ = ctx.eval("(()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return JSON.stringify({ok:true});})()");
+    sleep_ms(300);
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Ganti nama berkas hasil yang baru terverifikasi menjadi
+/// nama pilihan pengirim (job.result_name, mis. nama folder
+/// bahan), mempertahankan ekstensi asli. Kosong = biarkan
+/// nama bawaan Flow. Hasil ke-2 dan seterusnya dalam satu
+/// job diberi akhiran -2, -3, ... mengikuti urutan unduh.
+fn rename_result(
+    ctx: &mut Ctx,
+    dir: &std::path::Path,
+    landed: &str,
+    job: &Job,
+    ordinal: usize,
+) {
+    let custom = job.result_name.trim();
+    if custom.is_empty() {
+        return;
+    }
+    let src = dir.join(landed);
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_string();
+    let stem = if ordinal <= 1 {
+        custom.to_string()
+    } else {
+        format!("{custom}-{ordinal}")
+    };
+    let make = |stem: &str| {
+        if ext.is_empty() {
+            dir.join(stem)
+        } else {
+            dir.join(format!("{stem}.{ext}"))
+        }
+    };
+    let mut target = make(&stem);
+    let mut n = 2;
+    while target.exists() {
+        target = make(&format!("{stem}-{n}"));
+        n += 1;
+    }
+    match std::fs::rename(&src, &target) {
+        Ok(()) => ctx.log(&format!(
+            "nama hasil disesuaikan: {}",
+            target.file_name().unwrap_or_default().to_string_lossy()
+        )),
+        Err(e) => ctx.log(&format!(
+            "PERINGATAN: gagal mengganti nama hasil ({e}); berkas asli tetap di folder hasil"
+        )),
+    }
+}
+
+fn generate_and_download(
+    app: &AppHandle,
+    job: &Job,
+    settings: &automation_store::AutomationSettings,
+    ctx: &mut Ctx,
+    params: &Params,
+    observe: bool,
+) -> Result<(), String> {
+    // Gulir galeri ke atas + tunggu jumlah kartu stabil sebelum
+    // memotret (v2.7: potret terlalu dini membaca karya lama
+    // sebagai judul baru).
+    let _ = ctx.eval(&script(
+        "(()=>{try{window.scrollTo(0,0);}catch(e){}const any=document.querySelector('video,img');let el=any;while(el&&el!==document.body){if(el.scrollHeight>el.clientHeight+40){el.scrollTop=0;}el=el.parentElement;}return {ok:true};})()",
+    ));
+    sleep(1);
+    let cards_count = |ctx: &Ctx| -> i64 {
+        ctx.eval(&script("(()=>mediaCards().length)()"))
+            .ok()
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+    };
+    let mut prev = -1i64;
+    let mut stable = 0;
+    let snap_start = Instant::now();
+    while stable < 2 && snap_start.elapsed() < Duration::from_secs(6) {
+        let n = cards_count(ctx);
+        if n == prev {
+            stable += 1;
+        } else {
+            stable = 0;
+        }
+        prev = n;
+        if stable < 2 {
+            sleep_ms(800);
+        }
+    }
+    let before = ctx
+        .eval(&script(
+            "(()=>{const cards=mediaCards();const texts=[...document.querySelectorAll('button')].map(b=>ctext(b)).filter(t=>!!t);return {cards:cards.map(c=>c.title),texts:texts,videos:document.querySelectorAll('video').length};})()",
+        ))
+        .map_err(|e| format!("flow_generate_failed: {e}"))?;
+    let mut before_titles: HashSet<String> = before
+        .get("cards")
+        .and_then(|c| c.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    let mut before_texts: HashSet<String> = before
+        .get("texts")
+        .and_then(|c| c.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    // Nama file masukan job + label hapus tidak pernah boleh
+    // jadi target unduh (v2.13).
+    for (name, _) in job
+        .files
+        .iter()
+        .map(|n| (n.clone(), ()))
+        .collect::<Vec<_>>()
+    {
+        before_titles.insert(name.clone());
+        before_texts.insert(name);
+    }
+    before_titles.insert("Hapus".to_string());
+    before_texts.insert("Hapus".to_string());
+    before_titles.insert("Delete".to_string());
+    before_texts.insert("Delete".to_string());
+    ctx.log(&format!(
+        "potret awal ({} kartu): {} video={}",
+        before_titles.len(),
+        before
+            .get("cards")
+            .and_then(|c| c.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" | "))
+            .unwrap_or_default(),
+        before.get("videos").and_then(|v| v.as_i64()).unwrap_or(0)
+    ));
+
+    abort_if_warned(app, ctx, "sebelum generate")?;
+    // Klik generate: cari titik segar tepat sebelum klik.
+    let gen_script = script(
+        "(()=>{const g=byAria('Mulai pembuatan');if(!g||g.disabled)return {found:false};const p=pt(g);return p?{found:true,...p}:{found:false};})()",
+    );
+    let deadline_gen = Instant::now() + Duration::from_secs(10);
+    let mut gen_point: Option<(f64, f64)> = None;
+    while Instant::now() < deadline_gen {
+        if let Ok(v) = ctx.eval(&gen_script) {
+            if let Some(p) = point(&v) {
+                gen_point = Some(p);
+                break;
+            }
+        }
+        sleep_ms(400);
+    }
+    let (gx, gy) = gen_point
+        .ok_or_else(|| "flow_generate_failed: tombol generate tidak aktif".to_string())?;
+    ctx.click(gx, gy, "tombol generate", "flow_generate_failed")?;
+    ctx.log(&format!("generate diklik, mode {}", job.mode));
+
+    if observe {
+        // Mode observasi (awalan "OBS:"): jangan klik apa pun
+        // lagi; catat keadaan halaman berkala lalu selesai.
+        ctx.log("MODE OBSERVASI - tidak ada klik sesudah generate");
+        let obs_deadline = Instant::now() + Duration::from_secs(8 * 60);
+        while Instant::now() < obs_deadline {
+            sleep(30);
+            let v = ctx
+                .eval("(()=>JSON.stringify({videos:document.querySelectorAll('video').length,imgs:document.querySelectorAll('img').length,pct:((document.body.innerText||'').match(/\\d{1,3}\\s?%/g)||[]).slice(0,3)}))()")
+                .unwrap_or(serde_json::Value::Null);
+            ctx.log(&format!("obs: {v}"));
+        }
+        return Ok(());
+    }
+
+    let dl_dir = automation_store::downloads_dir(app);
+    let deadline = Instant::now() + Duration::from_secs(8 * 60);
+    let start_wait = Instant::now();
+    let mut seen_pct = false;
+
+    if !settings.auto_download {
+        // Unduh otomatis mati: tunggu sinyal persen selesai saja.
+        ctx.log("unduh otomatis MATI (setelan panel): menunggu generate selesai tanpa mengunduh");
+        let mut off_quiet = 0;
+        while Instant::now() < deadline {
+            sleep(4);
+            abort_if_warned(app, ctx, "saat menunggu hasil (unduh mati)")?;
+            if pct_present(ctx) {
+                seen_pct = true;
+                off_quiet = 0;
+                continue;
+            }
+            if seen_pct {
+                off_quiet += 1;
+                if off_quiet >= 2 {
+                    break;
+                }
+            } else if start_wait.elapsed() > Duration::from_secs(120) {
+                break;
+            }
+        }
+        ctx.log("generate selesai (unduh otomatis mati) - hasil di galeri Flow");
+        return Ok(());
+    }
+
+    let want_count = params.count as usize;
+    let mut downloaded: HashSet<String> = HashSet::new();
+    let mut attempts: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut quiet_polls = 0u32;
+    let mut eval_start: Option<Instant> = None;
+    let mut saw_any_target = false;
+    let mut done_quiet = 0u32;
+
+    while Instant::now() < deadline && downloaded.len() < want_count {
+        sleep(4);
+        abort_if_warned(app, ctx, "saat menunggu hasil")?;
+        if pct_present(ctx) {
+            if !seen_pct {
+                ctx.log("progres persen muncul");
+            }
+            seen_pct = true;
+            quiet_polls = 0;
+            continue;
+        }
+        if seen_pct {
+            quiet_polls += 1;
+            ctx.log(&format!("persen hilang, poll tenang ke-{quiet_polls}"));
+            if quiet_polls < 2 {
+                continue;
+            }
+        } else if start_wait.elapsed() < Duration::from_secs(90) {
+            continue;
+        }
+        if eval_start.is_none() {
+            eval_start = Some(Instant::now());
+        }
+        // Target judul baru, dibatasi sisa jatah count.
+        let raw_targets = eval_new_targets(ctx, &before_texts);
+        let raw_titles: Vec<String> = raw_targets
+            .iter()
+            .filter_map(|t| t.get("title").and_then(|x| x.as_str()).map(|s| s.to_string()))
+            .collect();
+        let remaining = want_count - downloaded.len();
+        let mut targets: Vec<serde_json::Value> = raw_targets
+            .into_iter()
+            .filter(|t| {
+                let title = t.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                !downloaded.contains(title) && attempts.get(title).copied().unwrap_or(0) < 2
+            })
+            .take(remaining)
+            .collect();
+        let mut grid_blocked = false;
+        if targets.is_empty() && downloaded.is_empty() {
+            // Cadangan grid: kartu baru dari daftar kartu galeri.
+            let _ = ctx.eval(&script(
+                "(()=>{try{window.scrollTo(0,0);}catch(e){}const any=document.querySelector('video,img');let el=any;while(el&&el!==document.body){if(el.scrollHeight>el.clientHeight+40){el.scrollTop=0;}el=el.parentElement;}return {ok:true};})()",
+            ));
+            sleep_ms(1500);
+            let cards = ctx
+                .eval(&script(
+                    "(()=>{const cards=mediaCards();return {cards:cards.map(c=>({title:c.title,opt:pt(c.opt),btn:pt(c.btn)}))};})()",
+                ))
+                .ok();
+            let card_list: Vec<serde_json::Value> = cards
+                .as_ref()
+                .and_then(|v| v.get("cards"))
+                .and_then(|c| c.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let fresh: Vec<serde_json::Value> = card_list
+                .iter()
+                .filter(|c| {
+                    let t = c.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                    !before_titles.contains(t)
+                })
+                .cloned()
+                .collect();
+            let fresh = if fresh.is_empty() && card_list.len() > before_titles.len() {
+                card_list[..card_list.len() - before_titles.len()].to_vec()
+            } else if fresh.is_empty() && !card_list.is_empty() {
+                vec![card_list[0].clone()]
+            } else {
+                fresh
+            };
+            let fresh: Vec<serde_json::Value> = fresh
+                .into_iter()
+                .filter(|c| {
+                    let t = c.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                    !job.files.iter().any(|f| f == t) && t != "Hapus" && t != "Delete"
+                })
+                .collect();
+            if let Some(first) = fresh.into_iter().next() {
+                let t = first.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if attempts.get(&t).copied().unwrap_or(0) < 2 {
+                    targets = vec![first];
+                } else {
+                    grid_blocked = true;
+                }
+            }
+        }
+        if !targets.is_empty() {
+            saw_any_target = true;
+            let titles: Vec<String> = targets
+                .iter()
+                .filter_map(|t| t.get("title").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .collect();
+            ctx.log(&format!("judul baru terdeteksi: {}", titles.join(" | ")));
+        }
+        if targets.is_empty() {
+            if !saw_any_target
+                && raw_titles.is_empty()
+                && eval_start.map(|t| t.elapsed() > Duration::from_secs(120)).unwrap_or(false)
+            {
+                return Err(
+                    "flow_no_result: hasil tidak muncul di galeri 2 menit sesudah generate - kemungkinan generate gagal di sisi Flow; periksa galeri manual"
+                        .to_string(),
+                );
+            }
+            if downloaded.is_empty() && (!raw_titles.is_empty() || grid_blocked) {
+                return Err(
+                    "flow_download_failed: kartu hasil sudah 2x dicoba tetapi menu unduh tak kunjung benar - unduh manual dari galeri"
+                        .to_string(),
+                );
+            }
+            if !downloaded.is_empty() {
+                done_quiet += 1;
+                if done_quiet >= 2 {
+                    break;
+                }
+            }
+            continue;
+        }
+        done_quiet = 0;
+        for target in &targets {
+            let title = target
+                .get("title")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let n = attempts.get(&title).copied().unwrap_or(0) + 1;
+            attempts.insert(title.clone(), n);
+            ctx.log(&format!("buka menu kartu: {title} (percobaan unduh ke-{n})"));
+            let mut opt_point = target_point(target, "opt");
+            // Paksa kartu jadi pratinjau dulu; pakai menu milik
+            // pratinjau bila pratinjau benar menampilkan kartu ini.
+            if let Some((bx, by)) = target_point(target, "btn") {
+                let _ = ctx.click(bx, by, &format!("kartu {title}"), "flow_download_failed");
+                sleep_ms(1500);
+                let pv = ctx
+                    .eval(&script(
+                        "(()=>{const p=previewTarget();if(!p)return {found:false};const o=pt(p.opt);return o?{found:true,title:p.title,...o}:{found:false};})()",
+                    ))
+                    .unwrap_or(serde_json::Value::Null);
+                if pv.get("title").and_then(|x| x.as_str()) == Some(title.as_str()) {
+                    if let Some(p) = point(&pv) {
+                        opt_point = Some(p);
+                        ctx.log(&format!("memakai menu pratinjau untuk: {title}"));
+                    }
+                }
+            }
+            let Some((ox, oy)) = opt_point else {
+                ctx.log(&format!("menu kartu tidak terbaca untuk: {title}"));
+                continue;
+            };
+            let menu_before = menu_keys(ctx);
+            if ctx.click(ox, oy, "Opsi lainnya", "flow_download_failed").is_err() {
+                continue;
+            }
+            sleep(2);
+            let dl = find_fresh_menu_item(ctx, &menu_before, "exact", "Download")
+                .or_else(|| find_fresh_menu_item(ctx, &menu_before, "dl", ""));
+            let Some((dx, dy)) = dl else {
+                dismiss_menu(ctx);
+                continue;
+            };
+            let sub_before = menu_keys(ctx);
+            let dir_before = dir_snapshot(&dl_dir);
+            if ctx.click(dx, dy, "menu Download", "flow_download_failed").is_err() {
+                continue;
+            }
+            sleep(2);
+            let want_res = if params.download_resolution.is_empty() {
+                "Ukuran asli"
+            } else {
+                params.download_resolution.as_str()
+            };
+            let res = find_fresh_menu_item(ctx, &sub_before, "want", want_res)
+                .or_else(|| {
+                    if want_res != "Ukuran asli" {
+                        find_fresh_menu_item(ctx, &sub_before, "want", "Ukuran asli")
+                    } else {
+                        None
+                    }
+                });
+            let Some((rx, ry)) = res else {
+                dismiss_menu(ctx);
+                continue;
+            };
+            if ctx.click(rx, ry, &format!("resolusi {want_res}"), "flow_download_failed").is_err() {
+                continue;
+            }
+            ctx.log(&format!("resolusi diklik: {want_res} untuk kartu: {title}"));
+            // Verifikasi berkas benar-benar mendarat.
+            match wait_new_file(&dl_dir, &dir_before, 90) {
+                Some(name) => {
+                    downloaded.insert(title.clone());
+                    ctx.log(&format!("unduhan terverifikasi di folder hasil: {name}"));
+                    rename_result(ctx, &dl_dir, &name, job, downloaded.len());
+                }
+                None => {
+                    ctx.log(&format!(
+                        "PERINGATAN: klik unduh terkirim untuk {title} tetapi tidak ada berkas baru di folder hasil dalam 90 dtk"
+                    ));
+                }
+            }
+        }
+    }
+    if downloaded.len() >= want_count {
+        ctx.log(&format!("kuota unduhan job terpenuhi: {} hasil", downloaded.len()));
+        return Ok(());
+    }
+    if !downloaded.is_empty() {
+        ctx.log(&format!(
+            "unduh sebagian: {} dari {} hasil terverifikasi",
+            downloaded.len(),
+            want_count
+        ));
+        return Ok(());
+    }
+    if saw_any_target || seen_pct {
+        // Generate terlihat berjalan tetapi unduh tidak tuntas
+        // sampai batas 8 menit: hasil ada di galeri (pola skrip:
+        // lapor selesai dengan peringatan, bukan gagal).
+        ctx.log("timeout 8 menit tanpa unduhan terverifikasi - hasil kemungkinan ada di galeri, unduh manual");
+        return Ok(());
+    }
+    Err("flow_download_failed: tidak ada hasil yang terunduh".to_string())
+}
