@@ -428,9 +428,16 @@ fn popup_blocked_error(text: &str) -> String {
     )
 }
 
-/// Penjaga popup: bila ada popup modal, catat ke log, coba
-/// tutup sekali lewat tombol penutup yang lazim (Mulai/Tutup/
-/// OK/dll.), lalu periksa lagi. Masih ada = job berhenti
+/// Penjaga popup: bila ada popup modal, catat ke log, lalu
+/// coba tutup sendiri. Dua jalur: (1) popup log perubahan —
+/// dikenali dari iframe di dalam dialog — dibalik halamannya
+/// lewat klik pada tombol panah kapsul di dalam iframe sampai
+/// tombol "Mulai" aktif, lalu "Mulai" diklik (resep terbukti
+/// live 2026-12-05 di Siskibones; posisi kapsul relatif
+/// terhadap rect dialog diukur dari tangkapan layar user:
+/// tengah kapsul di 73,5% lebar dan 87,8% tinggi dialog);
+/// (2) popup biasa — satu klik pada tombol penutup yang lazim
+/// (Mulai/Tutup/OK/dll.). Masih ada sesudahnya = job berhenti
 /// dengan pesan yang bisa ditindaklanjuti pemilik akun.
 fn guard_no_popup(ctx: &mut Ctx) -> Result<(), String> {
     let Some(text) = visible_dialog(ctx) else {
@@ -439,6 +446,42 @@ fn guard_no_popup(ctx: &mut Ctx) -> Result<(), String> {
     ctx.log(&format!(
         "popup terdeteksi menutupi layar: \"{text}\" - mencoba menutupnya"
     ));
+    // Jalur 1: carousel log perubahan di dalam iframe.
+    let state_script = "(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return JSON.stringify({found:false});const r=d.getBoundingClientRect();const mb=[...d.querySelectorAll('button')].find(e=>(e.textContent||'').trim()==='Mulai');let mp=null;if(mb){const q=mb.getBoundingClientRect();if(q.width>0)mp={disabled:!!mb.disabled,x:q.x+q.width/2,y:q.y+q.height/2};}return JSON.stringify({found:true,dx:r.x,dy:r.y,dw:r.width,dh:r.height,iframe:!!d.querySelector('iframe'),mulai:mp});})()";
+    if let Ok(st) = ctx.eval(state_script) {
+        let is_carousel = st.get("iframe").and_then(|v| v.as_bool()) == Some(true)
+            && st.get("mulai").map(|m| !m.is_null()).unwrap_or(false);
+        if is_carousel {
+            for _ in 0..6 {
+                let Ok(st) = ctx.eval(state_script) else { break };
+                if st.get("found").and_then(|v| v.as_bool()) != Some(true) {
+                    break;
+                }
+                let m = &st["mulai"];
+                if m.get("disabled").and_then(|v| v.as_bool()) == Some(false) {
+                    let mp = serde_json::json!({"found": true, "x": m["x"], "y": m["y"]});
+                    let _ = ctx.click_pt(&mp, "Mulai (popup)", "flow_popup_blocked");
+                    sleep_ms(1500);
+                    break;
+                }
+                let (dx, dy, dw, dh) = (
+                    st["dx"].as_f64().unwrap_or(0.0),
+                    st["dy"].as_f64().unwrap_or(0.0),
+                    st["dw"].as_f64().unwrap_or(0.0),
+                    st["dh"].as_f64().unwrap_or(0.0),
+                );
+                let pill = serde_json::json!({"found": true, "x": dx + dw * 0.735, "y": dy + dh * 0.878});
+                let _ = ctx.click_pt(&pill, "panah popup", "flow_popup_blocked");
+                ctx.log("popup: halaman dibalik lewat panah di dalam iframe");
+                sleep_ms(1200);
+            }
+        }
+    }
+    if visible_dialog(ctx).is_none() {
+        ctx.log("popup berhasil ditutup otomatis - job dilanjutkan");
+        return Ok(());
+    }
+    // Jalur 2: tombol penutup lazim.
     let btn = ctx.eval(&script(
         "(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return {found:false};const ok=['mulai','tutup','close','ok','oke','mengerti','nanti saja','lewati','got it','dismiss','selesai'];const b=[...d.querySelectorAll('button')].find(e=>{const t=((e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim().toLowerCase();return ok.some(w=>t===w||t.startsWith(w+' '));});return b?{found:true,...pt(b)}:{found:false};})()",
     ));
