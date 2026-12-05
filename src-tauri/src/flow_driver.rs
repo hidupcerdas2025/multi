@@ -393,7 +393,7 @@ fn run_steps(
 /// dan job mati di "panel setelan tidak tampil").
 fn visible_dialog(ctx: &mut Ctx) -> Option<String> {
     let v = ctx
-        .eval("(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return JSON.stringify({found:false});let t=(d.textContent||'').replace(/\s+/g,' ').trim();if(t.length>110)t=t.slice(0,110)+'...';return JSON.stringify({found:true,text:t});})()")
+        .eval("(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return JSON.stringify({found:false});let t=(d.textContent||'').replace(/\\s+/g,' ').trim();if(t.length>110)t=t.slice(0,110)+'...';return JSON.stringify({found:true,text:t});})()")
         .ok()?;
     if v.get("found").and_then(|x| x.as_bool()) != Some(true) {
         return None;
