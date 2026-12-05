@@ -200,6 +200,7 @@ pub fn open<R: Runtime>(
         )
         .map_err(|e| e.to_string())?;
     let _ = webview.set_zoom(page_zoom);
+    install_auto_download_permission(&webview);
 
     *state
         .active_account_id
@@ -520,3 +521,49 @@ pub fn trusted_click<R: Runtime>(
 ) -> Result<(), String> {
     Err("trusted_click hanya tersedia di Windows".to_string())
 }
+
+
+/// Izinkan otomatis izin WebView2 "unduhan otomatis ganda"
+/// (MULTIPLE_AUTOMATIC_DOWNLOADS) pada WebView akun yang baru
+/// dibuat. Tanpa ini, unduhan dari Flow tertahan dialog izin
+/// "situs ingin mengunduh banyak berkas" sampai user mengklik
+/// Allow manual — terbukti live 2026-12-05: rantai klik unduh
+/// yang benar persis tidak menghasilkan berkas sama sekali
+/// sebelum dialog itu di-Allow, dan langsung berhasil
+/// sesudahnya. Izin per profil memang tersimpan sesudah Allow
+/// manual pertama, tetapi pembeli tidak seharusnya menebak
+/// itu; izin LAIN tidak disentuh hook ini.
+#[cfg(windows)]
+fn install_auto_download_permission<R: Runtime>(webview: &tauri::Webview<R>) {
+    let _ = webview.with_webview(|pw| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2, COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        };
+        use webview2_com::PermissionRequestedEventHandler;
+        let core: ICoreWebView2 = match unsafe { pw.controller().CoreWebView2() } {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let handler = PermissionRequestedEventHandler::create(Box::new(|_sender, args| {
+            if let Some(args) = args {
+                unsafe {
+                    let mut kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND::default();
+                    if args.PermissionKind(&mut kind).is_ok()
+                        && kind.0
+                            == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS.0
+                    {
+                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                        let _ = args.SetHandled(true);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = unsafe { core.add_PermissionRequested(&handler, &mut token) };
+    });
+}
+
+#[cfg(not(windows))]
+fn install_auto_download_permission<R: Runtime>(_webview: &tauri::Webview<R>) {}
