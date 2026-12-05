@@ -230,6 +230,7 @@ function Kirim-SatuJob {
     mode       = $Mode
     prompt     = $prompt
     files      = $files
+    result_name = $Folder.Name
   }
   if ($Model)       { $job.model = $Model }
   if ($AspectRatio) { $job.aspect_ratio = $AspectRatio }

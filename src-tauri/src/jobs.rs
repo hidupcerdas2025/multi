@@ -476,6 +476,9 @@ fn process_job(app: &AppHandle, job: &mut Job) {
     }
     // Beri waktu halaman Flow termuat sebelum skrip disuntik.
     std::thread::sleep(Duration::from_secs(3));
+    // Potret folder hasil SEBELUM skrip jalan: dasar rename
+    // hasil jalur skrip ke job.result_name sesudah page_done.
+    let result_snapshot = snapshot_result_names(app);
     // Tahap 2: suntik skrip job.
     job.stage = "injecting_script".to_string();
     job.updated_at = now_unix();
@@ -520,6 +523,12 @@ fn process_job(app: &AppHandle, job: &mut Job) {
             }
         }
     }
+    // Rename hasil jalur skrip ke nama pilihan pengirim
+    // (job.result_name) - skrip halaman tidak bisa mengganti
+    // nama berkas di disk. Hanya bila job tuntas (page_done).
+    if job.stage == "page_done" {
+        rename_script_results(app, job, &result_snapshot);
+    }
 }
 
 /// Dicatat skrip halaman lewat POST /accounts/{id}/report-complete:
@@ -540,6 +549,103 @@ pub fn mark_page_result<R: Runtime>(app: &AppHandle<R>, job_id: &str, ok: bool) 
             true
         }
         None => false,
+    }
+}
+
+/// Nama berkas media di folder hasil saat ini - dasar untuk
+/// membedakan berkas baru hasil sebuah job dari yang lama.
+fn snapshot_result_names<R: Runtime>(app: &AppHandle<R>) -> std::collections::HashSet<String> {
+    let dir = crate::automation_store::downloads_dir(app);
+    std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| is_result_media(&e.path()))
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Ekstensi berkas hasil yang dikenali untuk rename hasil.
+fn is_result_media(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|x| x.to_str())
+        .map(|x| {
+            ["mp4", "png", "jpg", "jpeg", "webp", "gif"]
+                .iter()
+                .any(|k| x.eq_ignore_ascii_case(k))
+        })
+        .unwrap_or(false)
+}
+
+/// Rename berkas hasil BARU (muncul sesudah potret) di folder
+/// hasil ke job.result_name, ekstensi dipertahankan; hasil
+/// ke-2 dan seterusnya diberi akhiran -2, -3, ... menurut
+/// urutan waktu berkas. Dipakai jalur skrip Flow: skrip
+/// halaman tidak bisa mengganti nama berkas di disk, jadi
+/// aplikasi melakukannya sesudah stage page_done. Tanpa
+/// result_name, tidak ada yang diubah.
+fn rename_script_results<R: Runtime>(
+    app: &AppHandle<R>,
+    job: &Job,
+    before: &std::collections::HashSet<String>,
+) {
+    let custom = job.result_name.trim();
+    if custom.is_empty() {
+        return;
+    }
+    let dir = crate::automation_store::downloads_dir(app);
+    let mut fresh: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if before.contains(&name) || !is_result_media(&entry.path()) {
+                continue;
+            }
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            fresh.push((mtime, entry.path()));
+        }
+    }
+    fresh.sort_by_key(|(t, _)| *t);
+    let mut ordinal = 0usize;
+    for (_, path) in fresh {
+        ordinal += 1;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
+        let stem = if ordinal <= 1 {
+            custom.to_string()
+        } else {
+            format!("{custom}-{ordinal}")
+        };
+        let make = |stem: &str| {
+            if ext.is_empty() {
+                dir.join(stem)
+            } else {
+                dir.join(format!("{stem}.{ext}"))
+            }
+        };
+        let mut target = make(&stem);
+        let mut n = 2;
+        while target.exists() {
+            target = make(&format!("{stem}-{n}"));
+            n += 1;
+        }
+        match std::fs::rename(&path, &target) {
+            Ok(()) => eprintln!(
+                "[akariumulti-jobs] nama hasil disesuaikan: {}",
+                target.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Err(e) => eprintln!(
+                "[akariumulti-jobs] PERINGATAN: gagal mengganti nama hasil ({e})"
+            ),
+        }
     }
 }
 

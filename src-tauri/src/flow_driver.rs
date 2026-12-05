@@ -1524,6 +1524,57 @@ fn dismiss_menu(ctx: &Ctx) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Ganti nama berkas hasil yang baru terverifikasi menjadi
+/// nama pilihan pengirim (job.result_name, mis. nama folder
+/// bahan), mempertahankan ekstensi asli. Kosong = biarkan
+/// nama bawaan Flow. Hasil ke-2 dan seterusnya dalam satu
+/// job diberi akhiran -2, -3, ... mengikuti urutan unduh.
+fn rename_result(
+    ctx: &mut Ctx,
+    dir: &std::path::Path,
+    landed: &str,
+    job: &Job,
+    ordinal: usize,
+) {
+    let custom = job.result_name.trim();
+    if custom.is_empty() {
+        return;
+    }
+    let src = dir.join(landed);
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_string();
+    let stem = if ordinal <= 1 {
+        custom.to_string()
+    } else {
+        format!("{custom}-{ordinal}")
+    };
+    let make = |stem: &str| {
+        if ext.is_empty() {
+            dir.join(stem)
+        } else {
+            dir.join(format!("{stem}.{ext}"))
+        }
+    };
+    let mut target = make(&stem);
+    let mut n = 2;
+    while target.exists() {
+        target = make(&format!("{stem}-{n}"));
+        n += 1;
+    }
+    match std::fs::rename(&src, &target) {
+        Ok(()) => ctx.log(&format!(
+            "nama hasil disesuaikan: {}",
+            target.file_name().unwrap_or_default().to_string_lossy()
+        )),
+        Err(e) => ctx.log(&format!(
+            "PERINGATAN: gagal mengganti nama hasil ({e}); berkas asli tetap di folder hasil"
+        )),
+    }
+}
+
 fn generate_and_download(
     app: &AppHandle,
     job: &Job,
@@ -1869,6 +1920,7 @@ fn generate_and_download(
                 Some(name) => {
                     downloaded.insert(title.clone());
                     ctx.log(&format!("unduhan terverifikasi di folder hasil: {name}"));
+                    rename_result(ctx, &dl_dir, &name, job, downloaded.len());
                 }
                 None => {
                     ctx.log(&format!(
