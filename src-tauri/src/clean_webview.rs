@@ -1465,6 +1465,13 @@ mod imp {
                                             "unduhan SetResultFilePath: {hasil:?}"
                                         ),
                                     );
+                                    // Tandai unduhan sebagai ditangani
+                                    // aplikasi: tanpa ini WebView2 tetap
+                                    // menampilkan panel "Unduhan" bawaan
+                                    // Edge yang menggantung di kanan atas
+                                    // dan ikut tampil lintas akun
+                                    // (keluhan user 2026-12-05).
+                                    let _ = unsafe { args.SetHandled(true) };
                                 }
                             }
                             Ok(())
