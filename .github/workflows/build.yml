@@ -31,7 +31,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: build-${{ github.run_id }}
-          releaseName: 'Hasil Build Windows'
+          tagName: build-${{ github.ref_name }}-${{ github.run_id }}
+          releaseName: 'Hasil Build Windows - ${{ github.ref_name }}'
           releaseDraft: false
           prerelease: false
