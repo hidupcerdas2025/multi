@@ -200,7 +200,7 @@ fn flush_log(app: &AppHandle, job: &Job, ctx: &Ctx) {
 // dalam ekspresi eval yang sama sebelum JSON.stringify.
 // ============================================================
 const PRELUDE: &str = r#"
-const ctext=e=>{if(!e)return '';const a=(e.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim();if(a)return a;let t=(e.textContent||'').replace(/\s+/g,' ').trim();const glues=['play_circle','videocam','movie','image'];for(const g of glues){if(t.indexOf(g)===0&&t.length>g.length&&/[A-Z]/.test(t.charAt(g.length))){t=t.slice(g.length).trim();break;}}if(t)return t;return (e.innerText||'').replace(/\s+/g,' ').trim();};
+const ctext=e=>{if(!e)return '';const a=(e.getAttribute('aria-label')||'').replace(/\\s+/g,' ').trim();if(a)return a;let t=(e.textContent||'').replace(/\s+/g,' ').trim();const glues=['play_circle','videocam','movie','image'];for(const g of glues){if(t.indexOf(g)===0&&t.length>g.length&&/[A-Z]/.test(t.charAt(g.length))){t=t.slice(g.length).trim();break;}}if(t)return t;return (e.innerText||'').replace(/\s+/g,' ').trim();};
 const pt=e=>{if(!e)return null;const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)return null;return {x:r.x+r.width/2,y:r.y+r.height/2};};
 const byAria=p=>[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'').includes(p));
 const radioByText=p=>[...document.querySelectorAll('button[role="radio"]')].find(e=>(e.innerText||'').includes(p));
@@ -756,7 +756,7 @@ fn ensure_agent_off(ctx: &mut Ctx) -> Result<(), String> {
     if v.get("on").and_then(|x| x.as_bool()) != Some(true) {
         return Ok(());
     }
-    let pt = v.get("pt").cloned().unwrap_or(Value::Null);
+    let pt = v.get("pt").cloned().unwrap_or(serde_json::Value::Null);
     ctx.click_pt(&pt, "Agen Flow", "flow_settings_failed")?;
     ctx.log("agen Flow dimatikan (mengembalikan chip setelan klasik)");
     let flipped = ctx.wait_for(
