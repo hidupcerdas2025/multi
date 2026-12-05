@@ -1626,7 +1626,7 @@ const AUTO_LABEL_STYLE = {
   marginTop: "12px",
 }
 
-function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void }) {
+function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript, vidsScriptSaved, onDownloadVidsScript }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void; vidsScriptSaved: boolean; onDownloadVidsScript: () => void }) {
   return (
     <>
       <section>
@@ -1692,6 +1692,13 @@ function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript }: { copied
         <p>Menjalankan pengirim (<code>Kirim-BatchAssets.ps1</code>) dari PowerShell:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
         <p>Perintah pertama cukup sekali per jendela PowerShell. Skrip mengirim satu job pada satu waktu dan menunggu hasilnya — jangan menjalankan dua pengirim sekaligus. Tambahkan <code>-PilihOtomatis</code> agar akun tiap job dipilihkan aplikasi berdasar sisa kredit. Tambahkan <code>-PilihFolder "Segmen_01"</code> untuk memproses hanya folder tertentu (beberapa nama dipisahkan koma). Contoh gabungan: <code>.\Kirim-BatchAssets.ps1 -PilihOtomatis -PilihFolder "Segmen_01"</code>.</p>
+        <p>Untuk <strong>Google Vids</strong> ada pengirim pasangannya, <code>Kirim-BatchVids.ps1</code> — pola foldernya sama (satu subfolder = satu klip, ada <code>prompt.txt</code>), tetapi bahannya <strong>maksimal 3 gambar</strong> dan kuota Vids dihitung per detik (akun gratis 60 detik/hari). Akun yang dipakai harus akun Vids (mesin Bersih/Otomatis). Hasil tiba sebagai <code>vids-&lt;jobid&gt;.mp4</code> di folder hasil.</p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={onDownloadVidsScript}>{vidsScriptSaved ? "Tersimpan!" : "Unduh Kirim-BatchVids.ps1"}</button>
+        </div>
+        <p>Menjalankannya sama persis, dari PowerShell di folder skrip itu:</p>
+        <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchVids.ps1 -TestOnly"}</pre>
+        <p><code>-TestOnly</code> hanya mengirim folder pertama — pakai untuk uji pertama. Pilihan lain: <code>-PilihFolder "Segmen_01"</code>, <code>-Durasi 15</code>, <code>-Rasio "16:9"</code>, <code>-Resolusi "1080p"</code> (1080p hanya akun Pro), <code>-Akun "NamaAkun"</code> untuk akun Vids tertentu (bawaan: dipilihkan otomatis).</p>
       </section>
 
       <section>
@@ -1779,7 +1786,7 @@ function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript }: { copied
   )
 }
 
-function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void }) {
+function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript, vidsScriptSaved, onDownloadVidsScript }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void; vidsScriptSaved: boolean; onDownloadVidsScript: () => void }) {
   return (
     <>
       <section>
@@ -1845,6 +1852,13 @@ function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript }: { copied
         <p>Running the sender (<code>Kirim-BatchAssets.ps1</code>) from PowerShell:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchAssets.ps1"}</pre>
         <p>The first command is needed only once per PowerShell window. The script sends one job at a time and waits for its result — never run two senders at once. Add <code>-PilihOtomatis</code> to let the app pick the account for each job by remaining credits. Add <code>-PilihFolder "Segmen_01"</code> to process only specific folders (separate multiple names with commas). Combined example: <code>.\Kirim-BatchAssets.ps1 -PilihOtomatis -PilihFolder "Segmen_01"</code>.</p>
+        <p>For <strong>Google Vids</strong> there is a matching sender, <code>Kirim-BatchVids.ps1</code> — the folder pattern is the same (one subfolder = one clip, with a <code>prompt.txt</code>), but materials are <strong>at most 3 images</strong> and Vids quota is counted in seconds (free accounts: 60 seconds/day). The account must be a Vids account (Bersih/Otomatis engine). Results arrive as <code>vids-&lt;jobid&gt;.mp4</code> in the result folder.</p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={onDownloadVidsScript}>{vidsScriptSaved ? "Saved!" : "Download Kirim-BatchVids.ps1"}</button>
+        </div>
+        <p>Running it is exactly the same, from PowerShell in that script's folder:</p>
+        <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchVids.ps1 -TestOnly"}</pre>
+        <p><code>-TestOnly</code> sends only the first folder — use it for your first test. Other options: <code>-PilihFolder "Segmen_01"</code>, <code>-Durasi 15</code>, <code>-Rasio "16:9"</code>, <code>-Resolusi "1080p"</code> (1080p is Pro accounts only), <code>-Akun "AccountName"</code> for a specific Vids account (default: picked automatically).</p>
       </section>
 
       <section>
@@ -1952,6 +1966,18 @@ function GuidePage() {
     }
   }
   const [scriptSaved, setScriptSaved] = useState(false)
+  const [vidsScriptSaved, setVidsScriptSaved] = useState(false)
+  const downloadVidsScript = async () => {
+    try {
+      const path = await saveFileDialog({ defaultPath: "Kirim-BatchVids.ps1", filters: [{ name: "PowerShell Script", extensions: ["ps1"] }] })
+      if (!path) return
+      await invoke("save_vids_batch_script", { path })
+      setVidsScriptSaved(true)
+      setTimeout(() => setVidsScriptSaved(false), 2500)
+    } catch {
+      setVidsScriptSaved(false)
+    }
+  }
   const downloadScript = async () => {
     try {
       const path = await saveFileDialog({ defaultPath: "Kirim-BatchAssets.ps1", filters: [{ name: "PowerShell Script", extensions: ["ps1"] }] })
@@ -1972,7 +1998,7 @@ function GuidePage() {
           <button className={en ? "primary" : undefined} onClick={() => switchLang("en")}>English</button>
         </div>
       </section>
-      {en ? <GuideBodyEn copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} /> : <GuideBodyId copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} />}
+      {en ? <GuideBodyEn copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} vidsScriptSaved={vidsScriptSaved} onDownloadVidsScript={downloadVidsScript} /> : <GuideBodyId copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} vidsScriptSaved={vidsScriptSaved} onDownloadVidsScript={downloadVidsScript} />}
     </div>
   )
 }
