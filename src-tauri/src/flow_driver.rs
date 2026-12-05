@@ -295,7 +295,10 @@ fn run_steps(
     // 1) Buka akun + masuk editor.
     set_stage(app, job, "flow_opening");
     jobs::open_account_on_main_thread(app, &job.account_id)?;
+    sleep_ms(1200);
+    guard_no_popup(ctx)?;
     open_editor(ctx)?;
+    guard_no_popup(ctx)?;
     abort_if_warned(app, ctx, "sesudah editor terbuka")?;
 
     // 2) Setelan generate (panel setelan Flow).
@@ -380,6 +383,71 @@ fn run_steps(
 
 /// Buka editor: tunggu kotak prompt; bila masih di daftar
 /// proyek, klik kartu proyek pertama (atau tombol buat).
+/// Teks ringkas popup modal yang sedang menutupi layar Flow
+/// (elemen [role=dialog] yang terlihat), atau None bila tidak
+/// ada. Popup semacam ini — mis. pengumuman "log perubahan"
+/// sesudah Flow berubah versi — punya lapisan penutup se-layar
+/// yang menelan semua klik, jadi job pasti gagal membingungkan
+/// bila diteruskan (terbukti 2026-12-05 di Gisanvutin: konten
+/// popupnya kosong, tombolnya tidak merespons klik otomatis,
+/// dan job mati di "panel setelan tidak tampil").
+fn visible_dialog(ctx: &mut Ctx) -> Option<String> {
+    let v = ctx
+        .eval("(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return JSON.stringify({found:false});let t=(d.textContent||'').replace(/\s+/g,' ').trim();if(t.length>110)t=t.slice(0,110)+'...';return JSON.stringify({found:true,text:t});})()")
+        .ok()?;
+    if v.get("found").and_then(|x| x.as_bool()) != Some(true) {
+        return None;
+    }
+    let t = v
+        .get("text")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Some(if t.is_empty() {
+        "(popup tanpa teks)".to_string()
+    } else {
+        t
+    })
+}
+
+/// Pesan galat baku bila job terhalang popup: menyebut isi
+/// popupnya dan persis apa yang harus dilakukan pemilik akun.
+fn popup_blocked_error(text: &str) -> String {
+    format!(
+        "flow_popup_blocked: Ada popup yang menutupi layar Flow: \"{text}\". Job dihentikan agar tidak mengklik membabi buta. Yang perlu dilakukan: buka akun ini di aplikasi, tutup popup-nya secara manual (klik tombol pada popup, misalnya \"Mulai\"), lalu jalankan ulang job ini."
+    )
+}
+
+/// Penjaga popup: bila ada popup modal, catat ke log, coba
+/// tutup sekali lewat tombol penutup yang lazim (Mulai/Tutup/
+/// OK/dll.), lalu periksa lagi. Masih ada = job berhenti
+/// dengan pesan yang bisa ditindaklanjuti pemilik akun.
+fn guard_no_popup(ctx: &mut Ctx) -> Result<(), String> {
+    let Some(text) = visible_dialog(ctx) else {
+        return Ok(());
+    };
+    ctx.log(&format!(
+        "popup terdeteksi menutupi layar: \"{text}\" - mencoba menutupnya"
+    ));
+    let btn = ctx.eval(&script(
+        "(()=>{const d=[...document.querySelectorAll('[role=\"dialog\"]')].find(e=>e.getBoundingClientRect().width>0);if(!d)return {found:false};const ok=['mulai','tutup','close','ok','oke','mengerti','nanti saja','lewati','got it','dismiss','selesai'];const b=[...d.querySelectorAll('button')].find(e=>{const t=((e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim().toLowerCase();return ok.some(w=>t===w||t.startsWith(w+' '));});return b?{found:true,...pt(b)}:{found:false};})()",
+    ));
+    if let Ok(b) = btn {
+        if point(&b).is_some() {
+            let _ = ctx.click_pt(&b, "tombol penutup popup", "flow_popup_blocked");
+            sleep_ms(1500);
+        }
+    }
+    match visible_dialog(ctx) {
+        None => {
+            ctx.log("popup berhasil ditutup otomatis - job dilanjutkan");
+            Ok(())
+        }
+        Some(t) => Err(popup_blocked_error(&t)),
+    }
+}
+
 fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
     let has_editor = bool_script("!!document.querySelector('div[role=\"textbox\"]')");
     if ctx.wait_for(&has_editor, 60, 800) {
@@ -448,6 +516,9 @@ fn open_settings(ctx: &mut Ctx) -> Result<(), String> {
     if ctx.wait_for(&radios, 8, 400) {
         sleep_ms(400);
         return Ok(());
+    }
+    if let Some(t) = visible_dialog(ctx) {
+        return Err(popup_blocked_error(&t));
     }
     Err("flow_settings_failed: panel setelan tidak tampil".to_string())
 }
@@ -1054,6 +1125,9 @@ fn ensure_picker_open(ctx: &mut Ctx) -> Result<(), String> {
         ctx.log(&format!(
             "picker belum terbuka sesudah klik ke-{attempt} - klik ulang"
         ));
+    }
+    if let Some(t) = visible_dialog(ctx) {
+        return Err(popup_blocked_error(&t));
     }
     Err(
         "flow_upload_failed: picker tidak terbuka sesudah 3x klik Tambahkan bahan"
