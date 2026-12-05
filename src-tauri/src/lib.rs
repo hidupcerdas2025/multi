@@ -41,9 +41,10 @@ async fn open_google_flow(
     // Pastikan pengguna benar-benar memiliki lisensi yang sah 
     // sebelum mesin Rust mengizinkan browser WebView terbuka!
     // ==============================================================
-    let has_license = license_store::get_license_state(app.clone())
-        .unwrap_or(None)
-        .is_some();
+    // Gerbang memakai state yang LOLOS pemeriksaan lokal (status
+    // terisi, belum kedaluwarsa, validasi terakhir masih segar) —
+    // bukan sekadar berkas state ada.
+    let has_license = license_store::current_valid_state(app.clone()).is_some();
         
     if !has_license {
         return Err("Akses ditolak: Anda tidak memiliki lisensi yang valid. Silakan beli atau aktivasi lisensi Anda terlebih dahulu.".to_string());
@@ -155,6 +156,23 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            // Validasi ulang berkala tiap 6 jam selama aplikasi
+            // berjalan: menutup celah trial yang diperpanjang
+            // dengan tidak pernah menutup aplikasi. Hasil tidak
+            // valid menghapus state (perilaku validate_license);
+            // kegagalan jaringan diabaikan — gerbang kesegaran
+            // 48 jam di license_store yang menjadi penegaknya.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+                let h = handle.clone();
+                let _ = tauri::async_runtime::block_on(
+                    license_store::validate_license(h),
+                );
+            });
+            Ok(())
+        })
         .manage(webview_manager::WebviewManager::default())
         .invoke_handler(tauri::generate_handler![
             expand_main_window,

@@ -72,6 +72,57 @@ pub fn get_license_state<R: Runtime>(a: AppHandle<R>) -> Result<Option<LicenseSt
     read(&a)
 }
 
+/// Batas umur validasi terakhir yang masih dipercaya gerbang lokal.
+/// Lewat ini state dianggap basi: gerbang menolak sampai ada
+/// validasi server yang berhasil lagi. 48 jam memberi ruang bagi
+/// pengguna sah yang sedang luring, tetapi menutup celah
+/// "aplikasi tidak pernah ditutup / validasi dicegah" yang dulu
+/// bisa memperpanjang trial tanpa batas.
+pub const MAX_VALIDATION_AGE_HOURS: i64 = 48;
+
+fn parse_time_utc(t: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    if let Ok(d) = chrono::DateTime::parse_from_rfc3339(t) {
+        return Some(d.with_timezone(&chrono::Utc));
+    }
+    // Cadangan: format tanggal saja dianggap berlaku sampai akhir hari.
+    chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.and_hms_opt(23, 59, 59))
+        .map(|n| chrono::DateTime::from_naive_utc_and_offset(n, chrono::Utc))
+}
+
+/// State lisensi yang LOLOS pemeriksaan lokal — inilah yang dipakai
+/// gerbang Rust, bukan sekadar keberadaan berkas state. Syarat:
+/// status terisi dan bukan status mati (berkas state awalan yang
+/// hanya berisi device_id tertolak), belum kedaluwarsa, dan umur
+/// validasi terakhir masih dalam batas segar. Pemeriksaan ini
+/// menaikkan biaya suntingan berkas secara manual: state hasil
+/// suntingan tetap gugur begitu validasi berkala berikutnya
+/// berhasil menghubungi server dan menimpa/menghapusnya.
+pub fn current_valid_state<R: Runtime>(a: AppHandle<R>) -> Option<LicenseState> {
+    let s = read(&a).ok().flatten()?;
+    let status = s.status.trim();
+    if status.is_empty()
+        || ["INACTIVE", "EXPIRED", "REVOKED", "SUSPENDED", "INVALID"]
+            .iter()
+            .any(|bad| status.eq_ignore_ascii_case(bad))
+    {
+        return None;
+    }
+    let now = chrono::Utc::now();
+    if !s.lifetime {
+        let exp = parse_time_utc(s.expires_at.as_deref()?)?;
+        if exp <= now {
+            return None;
+        }
+    }
+    let last = parse_time_utc(&s.last_validated_at)?;
+    if now.signed_duration_since(last).num_hours() > MAX_VALIDATION_AGE_HOURS {
+        return None;
+    }
+    Some(s)
+}
+
 // TANYA KE SATPAM SUPABASE
 async fn call_validate<R: Runtime>(
     a: &AppHandle<R>,
