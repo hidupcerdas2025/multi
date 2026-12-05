@@ -749,3 +749,10 @@ pub fn get_vids_usage_list<R: Runtime>(
 pub fn save_batch_script(path: String) -> Result<(), String> {
     std::fs::write(&path, include_str!("batch_script.ps1")).map_err(|e| e.to_string())
 }
+
+/// Skrip pengirim batch Kirim-BatchVids.ps1 (mode vids_clip),
+/// pasangan save_batch_script untuk mesin Google Vids.
+#[tauri::command]
+pub fn save_vids_batch_script(path: String) -> Result<(), String> {
+    std::fs::write(&path, include_str!("batch_vids_script.ps1")).map_err(|e| e.to_string())
+}
