@@ -531,6 +531,135 @@ fn open_panel(ctx: &mut Ctx) -> Result<(), String> {
 /// Pasang berkas satu per satu (disiplin picker Flow): klik
 /// tambah bahan -> tunggu input file -> upload -> verifikasi
 /// penghitung "N/3 dipilih" naik.
+/// Dimensi piksel berkas gambar dari header berkas (JPEG/PNG),
+/// tanpa dependensi tambahan. None bila format tidak dikenal —
+/// verifikasi chip berkas itu jatuh ke mode jumlah saja.
+fn image_dimensions(path: &std::path::Path) -> Option<(u32, u32)> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() > 24 && data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // IHDR: lebar/tinggi u32 big-endian pada offset 16/20.
+        let w = u32::from_be_bytes(data[16..20].try_into().ok()?);
+        let h = u32::from_be_bytes(data[20..24].try_into().ok()?);
+        return Some((w, h));
+    }
+    if data.len() > 4 && data[0] == 0xFF && data[1] == 0xD8 {
+        // JPEG: telusuri segmen sampai penanda SOF0/1/2 (FF C0-C2);
+        // sesudah penanda + panjang segmen + presisi: tinggi lalu
+        // lebar, u16 big-endian.
+        let mut i = 2usize;
+        while i + 9 < data.len() {
+            if data[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = data[i + 1];
+            if (0xC0..=0xC2).contains(&marker) {
+                let h =
+                    u16::from_be_bytes(data[i + 5..i + 7].try_into().ok()?) as u32;
+                let w =
+                    u16::from_be_bytes(data[i + 7..i + 9].try_into().ok()?) as u32;
+                return Some((w, h));
+            }
+            if marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+                i += 2;
+                continue;
+            }
+            let len =
+                u16::from_be_bytes(data[i + 2..i + 4].try_into().ok()?) as usize;
+            if len < 2 {
+                return None;
+            }
+            i += 2 + len;
+        }
+    }
+    None
+}
+
+/// Skrip pembaca chip bahan di kolom prompt: daftar dimensi
+/// natural <img> chip, urut sesuai urutan tempel, plus penghitung
+/// sheet sebagai konteks. Chip adalah kebenaran dasar tempelan —
+/// tetap ada sesudah sheet tertutup.
+const CHIP_PROBE: &str = r#"(()=>{const f=document.querySelector('[aria-label^="Deskripsikan video"],[aria-label^="Tentukan cara"]');const chips=f?[...f.querySelectorAll('img')].map(i=>i.naturalWidth+'x'+i.naturalHeight):[];const t=document.body.innerText||'';const m=t.match(/(\d)\/3 dipilih/);return JSON.stringify({chips:chips,counter:m?parseInt(m[1]):0});})()"#;
+
+/// Baca daftar dimensi chip bahan saat ini (urut tempel).
+fn read_chips(ctx: &mut Ctx) -> Vec<String> {
+    if let Ok(value) = ctx.eval(CHIP_PROBE) {
+        if let Some(items) = value.get("chips").and_then(|v| v.as_array()) {
+            return items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// Hasil tunggu chip: Pending = belum menempel (unggah ulang
+/// layak dicoba); Fatal = ketidakcocokan identitas yang stabil
+/// (unggah ulang tidak memperbaiki — job harus gagal sebelum
+/// membakar kuota generate).
+enum WaitChip {
+    Pending(String),
+    Fatal(String),
+}
+
+/// Tunggu chip ke-`want` menempel dengan identitas benar: jumlah
+/// chip == want dan dimensi chip terakhir == dimensi berkas yang
+/// baru diunggah (bila terbaca). Kecocokan maupun ketidakcocokan
+/// wajib STABIL di dua bacaan berurutan — penghitung sheet
+/// terbukti mendahului chip +/-1 dtk (gladi live 2026-12-05),
+/// dan chip bisa sesaat tampil sebelum gambarnya selesai dimuat
+/// ("0x0" = masih memuat, dianggap Pending).
+fn wait_chip(
+    ctx: &mut Ctx,
+    want: usize,
+    expected: Option<(u32, u32)>,
+    timeout_secs: u64,
+) -> Result<(), WaitChip> {
+    let want_dim = expected.map(|(w, h)| format!("{w}x{h}"));
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut last_state: Vec<String> = Vec::new();
+    loop {
+        let chips = read_chips(ctx);
+        if chips.len() == want {
+            let last = chips.last().cloned().unwrap_or_default();
+            let loading = last == "0x0";
+            let matches = !loading
+                && match &want_dim {
+                    Some(w) => &last == w,
+                    None => true,
+                };
+            if matches {
+                // Uji kestabilan sebelum menyatakan terpasang.
+                sleep(2);
+                if read_chips(ctx) == chips {
+                    return Ok(());
+                }
+            } else if !loading && chips == last_state {
+                // Dimensi stabil yang salah = gambar lain yang
+                // menempel; unggah ulang tidak akan menolong.
+                return Err(WaitChip::Fatal(format!(
+                    "chip {want} berdimensi {last}, diharapkan {}",
+                    want_dim.clone().unwrap_or_default()
+                )));
+            }
+        } else if chips.len() > want && chips == last_state {
+            return Err(WaitChip::Fatal(format!(
+                "chip berlebih: {} terpasang, diharapkan {want}",
+                chips.len()
+            )));
+        }
+        last_state = chips.clone();
+        if Instant::now() >= deadline {
+            return Err(WaitChip::Pending(format!(
+                "chip {want} belum menempel (terbaca: {})",
+                chips.join(", ")
+            )));
+        }
+        sleep(1);
+    }
+}
+
 fn upload_files(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
     let input_dir = jobs::jobs_dir(app)?.join(&job.id).join("input");
     if job.files.is_empty() {
@@ -572,23 +701,37 @@ fn upload_files(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String>
     if !opened {
         return Err("vids_upload_failed".to_string());
     }
+    // Dimensi piksel tiap berkas masukan (dari header berkas di
+    // disk): sidik jari untuk memverifikasi IDENTITAS chip yang
+    // menempel, bukan sekadar jumlahnya.
+    let expected_dims: Vec<Option<(u32, u32)>> = job
+        .files
+        .iter()
+        .map(|name| image_dimensions(&input_dir.join(name)))
+        .collect();
     for (index, name) in job.files.iter().enumerate() {
         let path = input_dir.join(name);
         let path_str = path.to_string_lossy().to_string();
         let want = index + 1;
-        // Bukti terpasang: penghitung "N/3 dipilih" ATAU chip
-        // GambarN di kolom prompt (pada berkas terakhir sheet
-        // menutup sendiri dan teks penghitung hilang).
-        let counter_script = format!(
-            r#"(()=>{{const t=document.body.innerText||'';const m=t.match(/(\d)\/3 dipilih/);return JSON.stringify({{ok:(!!m&&parseInt(m[1])>={want})||t.includes('Gambar{want}')}});}})()"#
-        );
-        // Unggah + verifikasi sebagai satu kesatuan yang dicoba
-        // ulang sampai 3x: setFileInputFiles bisa "berhasil" di
-        // atas node input sesaat yang sedang diganti React
-        // sesudah berkas sebelumnya menempel (terbukti Tahap C
-        // run 3: berkas 1-2 masuk, berkas 3 tidak menempel walau
-        // upload tidak error; upload manual beberapa detik
-        // kemudian langsung masuk).
+        let expected = expected_dims[index];
+        if expected.is_none() {
+            ctx.log(&format!(
+                "dimensi {name} tidak terbaca - verifikasi berkas {want} berdasar jumlah chip saja"
+            ));
+        }
+        // Unggah + verifikasi identitas sebagai satu kesatuan
+        // yang dicoba ulang sampai 3x: setFileInputFiles bisa
+        // "berhasil" di atas node input sesaat yang sedang diganti
+        // React sesudah berkas sebelumnya menempel (terbukti
+        // Tahap C run 3). Verifikasi membaca CHIP di kolom prompt
+        // (jumlah + dimensi natural chip terakhir): penghitung
+        // sheet terbukti muncul +/-1 dtk SEBELUM chip final dan
+        // tidak membuktikan gambar mana yang menempel - kegagalan
+        // Premium_3/Premium_4 2026-12-05 (urutan salah, satu
+        // hilang, satu ganda) lolos dari verifikasi hitung lama.
+        // Ketidakcocokan identitas yang stabil = gagal permanen:
+        // unggah ulang tidak memperbaikinya, dan generate dengan
+        // bahan salah hanya membakar kuota.
         let mut attached = false;
         for attempt in 1..=3 {
             clean_webview::upload_files(
@@ -600,12 +743,25 @@ fn upload_files(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String>
             ctx.log(&format!(
                 "berkas {want} dikirim (percobaan {attempt}), menunggu verifikasi"
             ));
-            if ctx.wait_for(&counter_script, 10, 1) {
-                attached = true;
-                break;
+            match wait_chip(ctx, want, expected, 12) {
+                Ok(()) => {
+                    attached = true;
+                    break;
+                }
+                Err(WaitChip::Fatal(why)) => {
+                    ctx.log(&format!(
+                        "verifikasi berkas {want} gagal permanen: {why}"
+                    ));
+                    return Err("vids_upload_failed".to_string());
+                }
+                Err(WaitChip::Pending(why)) => {
+                    ctx.log(&format!(
+                        "berkas {want} percobaan {attempt}: {why}"
+                    ));
+                }
             }
             if attempt < 3 && !ctx.wait_for(input_probe, 2, 1) {
-                // Sheet tertutup sebelum berkas menempel — buka lagi.
+                // Sheet tertutup sebelum berkas menempel - buka lagi.
                 if let Ok(add) = ctx.eval(&find_button_script(
                     "Tambahkan avatar atau bahan",
                     "",
@@ -625,7 +781,35 @@ fn upload_files(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String>
         if !attached {
             return Err("vids_upload_failed".to_string());
         }
-        ctx.log(&format!("bahan {want} terverifikasi terpasang"));
+        ctx.log(&format!(
+            "bahan {want} terverifikasi terpasang (identitas cocok)"
+        ));
+    }
+    // Gerbang akhir: seluruh susunan chip harus persis urutan
+    // berkas job - menangkap kesalahan yang lolos pemeriksaan per
+    // berkas (mis. pertukaran antarberkas).
+    let chips = read_chips(ctx);
+    if chips.len() != job.files.len() {
+        ctx.log(&format!(
+            "gerbang akhir gagal: {} chip terpasang, diharapkan {}",
+            chips.len(),
+            job.files.len()
+        ));
+        return Err("vids_upload_failed".to_string());
+    }
+    for (i, dims) in expected_dims.iter().enumerate() {
+        if let Some((w, h)) = dims {
+            let want_dim = format!("{w}x{h}");
+            if chips.get(i).map(|s| s.as_str()) != Some(want_dim.as_str()) {
+                ctx.log(&format!(
+                    "gerbang akhir gagal: chip {} berdimensi {}, diharapkan {}",
+                    i + 1,
+                    chips.get(i).cloned().unwrap_or_default(),
+                    want_dim
+                ));
+                return Err("vids_upload_failed".to_string());
+            }
+        }
     }
     Ok(())
 }
