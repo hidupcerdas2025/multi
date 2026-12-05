@@ -72,6 +72,11 @@ pub struct Job {
     /// Resolusi generate video ("360p" | "720p"); kosong = ikuti panel.
     #[serde(default)]
     pub resolution: String,
+    /// Nama berkas hasil pilihan pengirim (tanpa ekstensi, mis.
+    /// nama folder bahan); kosong = nama bawaan driver
+    /// (vids-<8 id job>.mp4). Disanitasi di create_job.
+    #[serde(default)]
+    pub result_name: String,
     /// Durasi video dalam detik (4 | 6 | 8 | 10); 0 = ikuti panel.
     #[serde(default)]
     pub duration: u32,
@@ -99,6 +104,27 @@ fn validate_job_id(job_id: &str) -> Result<(), String> {
         return Err("invalid job id".to_string());
     }
     Ok(())
+}
+
+/// Bersihkan nama hasil pilihan pengirim: buang karakter
+/// terlarang Windows dan pemisah path, potong 120 karakter.
+/// Hasil kosong berarti pemanggil tidak meminta nama khusus.
+fn sanitize_result_name(raw: &str) -> String {
+    let mut out: String = raw
+        .trim()
+        .chars()
+        .filter(|c| {
+            !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                && !c.is_control()
+        })
+        .collect();
+    while out.ends_with(' ') || out.ends_with('.') {
+        out.pop();
+    }
+    if out.chars().count() > 120 {
+        out = out.chars().take(120).collect();
+    }
+    out.trim().to_string()
 }
 
 pub fn jobs_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
@@ -173,6 +199,7 @@ pub fn create_job<R: Runtime>(
     resolution: String,
     duration: u32,
     count: u32,
+    result_name: String,
     files: Vec<(String, Vec<u8>)>,
 ) -> Result<Job, String> {
     let _guard = JOB_LOCK
@@ -223,6 +250,7 @@ pub fn create_job<R: Runtime>(
         }
     }
     let timestamp = now_unix();
+    let result_name = sanitize_result_name(&result_name);
     let job = Job {
         id,
         account_id,
@@ -232,6 +260,7 @@ pub fn create_job<R: Runtime>(
         prompt,
         download_resolution,
         resolution,
+        result_name,
         duration,
         count,
         files: names,

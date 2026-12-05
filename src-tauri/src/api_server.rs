@@ -789,6 +789,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
         let mut model = field("model");
         let mut aspect_ratio = field("aspect_ratio");
         let prompt = field("prompt");
+        let result_name = field("result_name");
         let mut download_resolution = field("download_resolution");
         let mut resolution = field("resolution");
         let mut duration = parsed
@@ -891,7 +892,7 @@ fn handle_request(app: &AppHandle, token: &str, request: &mut tiny_http::Request
                 files.push((safe_name, bytes));
             }
         }
-        return match jobs::create_job(app, account_id, mode, model, aspect_ratio, prompt, download_resolution, resolution, duration, count, files) {
+        return match jobs::create_job(app, account_id, mode, model, aspect_ratio, prompt, download_resolution, resolution, duration, count, result_name, files) {
             Ok(job) => json_response(
                 201,
                 serde_json::json!({ "job_id": job.id, "status": "queued" }),

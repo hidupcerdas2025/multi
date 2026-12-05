@@ -31,8 +31,10 @@
   - Akun yang dipakai harus akun Google Vids (mesin Bersih/Otomatis
     dengan url Vids/Docs). Job ke akun Flow biasa ditolak
     vids_wrong_account.
-  - Hasil tiba di folder hasil panel dengan nama
-    vids-<8 karakter awal job_id>.mp4.
+  - Hasil tiba di folder hasil panel dengan nama sesuai nama
+    folder bahannya (<nama folder>.mp4), agar gampang dicari.
+    Bila ekspor normal gagal, driver mencoba menyelamatkan
+    klip dari halaman (rescue) dengan nama yang sama.
   - Nama berkas dikirim APA ADANYA (tanpa awalan folder) - proyek Vids
     dibuat baru per job jadi tidak ada tabrakan nama antar-folder.
 
@@ -196,6 +198,7 @@ function Kirim-SatuJob {
     duration     = $Durasi
     aspect_ratio = $Rasio
     resolution   = $Resolusi
+    result_name  = $Folder.Name
     files        = $files
   }
   $body = $job | ConvertTo-Json -Depth 5
@@ -206,20 +209,20 @@ function Kirim-SatuJob {
 }
 
 function Tunggu-Job {
-  param($JobId)
+  param($JobId, $NamaHasil)
   $batas = (Get-Date).AddMinutes($TimeoutMenit)
   while ((Get-Date) -lt $batas) {
     Start-Sleep -Seconds 20
     $s = Invoke-RestMethod -Uri "$ApiBase/jobs/$JobId" -Headers $headers
     Write-Host "  [$JobId] $($s.status) / $($s.stage)"
     if ($s.status -eq 'done') {
-      Write-Host "  SELESAI: $JobId - hasil: vids-$($JobId.Substring(0,8)).mp4 di folder hasil" -ForegroundColor Green
+      Write-Host "  SELESAI: $JobId - hasil: $NamaHasil.mp4 di folder hasil" -ForegroundColor Green
       return 'done'
     }
     if ($s.status -in @('failed','cancelled')) {
       Write-Host "  GAGAL: $JobId - $($s.error)" -ForegroundColor Red
       if ($s.error -eq 'vids_export_failed') {
-        Write-Host "  Catatan: klipnya SEBENARNYA sudah jadi dan masih ada di proyek Vids akun itu - unduh manual dari sana, jangan kirim ulang (kuota detik sudah terpakai)." -ForegroundColor Yellow
+        Write-Host "  Catatan: klipnya SEBENARNYA sudah jadi dan masih ada di proyek Vids akun itu - unduh manual dari proyek itu DI SESI YANG SAMA, tanpa menutup/membuka ulang akun (bila akun sudah dibuka ulang, ekspor kemungkinan besar error lagi). Jangan kirim ulang (kuota detik sudah terpakai)." -ForegroundColor Yellow
       }
       return $s.status
     }
@@ -235,7 +238,7 @@ foreach ($f in $folders) {
   $id = Kirim-SatuJob -Folder $f -AccountName $namaAkun
   if ($id) {
     $hasil += [pscustomobject]@{ Folder = $f.Name; Akun = $namaAkun; JobId = $id }
-    $statusAkhir = Tunggu-Job -JobId $id
+    $statusAkhir = Tunggu-Job -JobId $id -NamaHasil $f.Name
     if ($statusAkhir -eq 'failed') { Write-Host "Job $($f.Name) gagal - lanjut ke folder berikutnya." -ForegroundColor Yellow }
   }
   $idx++
@@ -244,4 +247,4 @@ foreach ($f in $folders) {
 Write-Host ""
 Write-Host "RINGKASAN:"
 $hasil | Format-Table -AutoSize
-Write-Host "Semua job sudah ditunggu sampai selesai/gagal. Periksa folder hasil untuk berkas vids-<jobid>.mp4 dan file log akariu-log-<jobid>.txt."
+Write-Host "Semua job sudah ditunggu sampai selesai/gagal. Periksa folder hasil untuk berkas <nama folder>.mp4 dan file log akariu-log-<jobid>.txt."

@@ -940,10 +940,56 @@ fn insert_clip(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// Ekspor MP4: File -> Download -> Video MP4 (.mp4), tunggu
-/// berkas baru mendarat di folder hasil dan ukurannya stabil,
-/// lalu ganti namanya menjadi vids-<8 id job>.mp4.
+/// Nama batang (tanpa ekstensi) untuk berkas hasil job ini:
+/// nama pilihan pengirim (job.result_name, mis. nama folder
+/// bahan dari skrip batch) atau bawaan vids-<8 id job>.
+fn result_stem(job: &Job) -> String {
+    let custom = job.result_name.trim();
+    if custom.is_empty() {
+        let short: String = job.id.chars().take(8).collect();
+        format!("vids-{short}")
+    } else {
+        custom.to_string()
+    }
+}
+
+/// Ekspor MP4: jalur normal (File -> Download -> Video MP4),
+/// dan bila jalur normal gagal, penyelamatan aliran (rescue)
+/// sebagai cadangan - lihat rescue_export.
 fn export_mp4(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
+    let stem = result_stem(job);
+    // Catat URL pratinjau + bersihkan catatan resource SEBELUM
+    // klik ekspor: rescue memakainya untuk membedakan URL
+    // render ekspor (baru, bukan pratinjau) dari aliran
+    // pratinjau itu sendiri.
+    let preview_url = ctx
+        .eval(r#"(()=>{const v=document.querySelector('video');return JSON.stringify({url:v?(v.currentSrc||v.src||''):''});})()"#)
+        .ok()
+        .and_then(|v| {
+            v.get("url")
+                .and_then(|u| u.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
+    let _ = ctx.eval(
+        "(()=>{performance.clearResourceTimings();return JSON.stringify({ok:true});})()",
+    );
+    match export_mp4_normal(app, job, ctx, &stem) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            ctx.log("ekspor normal gagal - mencoba penyelamatan aliran (rescue)");
+            match rescue_export(app, ctx, &stem, &preview_url) {
+                Ok(()) => Ok(()),
+                Err(_) => Err(e),
+            }
+        }
+    }
+}
+
+/// Jalur ekspor normal: File -> Download -> Video MP4 (.mp4),
+/// tunggu berkas baru mendarat di folder hasil dan ukurannya
+/// stabil, lalu ganti namanya menjadi <stem>.mp4.
+fn export_mp4_normal(app: &AppHandle, job: &Job, ctx: &mut Ctx, stem: &str) -> Result<(), String> {
     let dir = automation_store::downloads_dir(app);
     let before: HashSet<String> = std::fs::read_dir(&dir)
         .map(|entries| {
@@ -1016,11 +1062,10 @@ fn export_mp4(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
             match &candidate {
                 Some((prev_path, prev_size)) if *prev_path == path && *prev_size == size && size > 0 => {
                     // Ukuran stabil dua pindaian berurutan: unduhan tuntas.
-                    let short: String = job.id.chars().take(8).collect();
-                    let mut target = dir.join(format!("vids-{short}.mp4"));
+                    let mut target = dir.join(format!("{stem}.mp4"));
                     let mut n = 2;
                     while target.exists() {
-                        target = dir.join(format!("vids-{short}-{n}.mp4"));
+                        target = dir.join(format!("{stem}-{n}.mp4"));
                         n += 1;
                     }
                     match std::fs::rename(&path, &target) {
@@ -1054,3 +1099,88 @@ fn export_mp4(app: &AppHandle, job: &Job, ctx: &mut Ctx) -> Result<(), String> {
 
 /// Penanda tipe agar petunjuk kandidat terbaca jelas.
 type PathBufLike = std::path::PathBuf;
+
+/// Skrip rescue: pilih URL media di halaman (render ekspor
+/// bila ada entri resource BARU selain URL pratinjau, selain
+/// itu aliran pratinjau elemen video), ambil berkasnya via
+/// fetch di halaman, lalu unduh sebagai blob lewat klik
+/// jangkar <a download>. __PREV__/__NAME__ diganti dari Rust.
+const RESCUE_START: &str = r#"(()=>{const prev=__PREV__;const res=performance.getEntriesByType('resource').filter(e=>/videoplayback|\.mp4(\?|$)/.test(e.name)).map(e=>e.name);const render=res.filter(u=>u!==prev).pop();const v=document.querySelector('video');const el=v?(v.currentSrc||v.src||''):'';const url=render||el;if(!url)return JSON.stringify({ok:false});const kind=render?'render':'pratinjau';window.__rdl={state:'fetch',kind:kind};fetch(url,{credentials:'include'}).then(r=>r.blob()).then(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=__NAME__;document.body.appendChild(a);a.click();window.__rdl={state:'klik',kind:kind,size:b.size};}).catch(e=>{window.__rdl={state:'gagal',err:String(e).slice(0,60)};});return JSON.stringify({ok:true,kind:kind});})()"#;
+
+/// Penyelamatan ekspor (Tahap E; seluruh mekanismenya terbukti
+/// manual 2026-12-05): ekspor normal gagal -> ambil berkas
+/// video dari DALAM halaman. URL bertanda tangan menolak akses
+/// dari luar browser (403), tetapi fetch dari halaman berhasil
+/// utuh; klik jangkar blob membuat handler unduhan WebView
+/// bersih menyimpannya ke folder hasil dengan nama sasaran.
+/// Yang terselamatkan bisa berupa render ekspor (bila URL-nya
+/// sempat muncul) atau encode pratinjau (resolusi sama,
+/// bitrate lebih ringan) - jenisnya ditulis ke log job.
+fn rescue_export(
+    app: &AppHandle,
+    ctx: &mut Ctx,
+    stem: &str,
+    preview_url: &str,
+) -> Result<(), String> {
+    let dir = automation_store::downloads_dir(app);
+    let mut file_name = format!("{stem}.mp4");
+    let mut n = 2;
+    while dir.join(&file_name).exists() {
+        file_name = format!("{stem}-{n}.mp4");
+        n += 1;
+    }
+    let start_script = RESCUE_START
+        .replace("__PREV__", &serde_json::json!(preview_url).to_string())
+        .replace("__NAME__", &serde_json::json!(file_name).to_string());
+    let started = ctx.eval(&start_script).unwrap_or(serde_json::Value::Null);
+    if started.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        ctx.log("rescue: tidak ada URL media di halaman");
+        return Err("vids_export_failed".to_string());
+    }
+    let kind = started
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("pratinjau")
+        .to_string();
+    ctx.log(&format!("rescue: mengambil berkas ({kind}) dari halaman"));
+    // Tunggu fetch di halaman selesai dan klik unduh terjadi.
+    let deadline_fetch = Instant::now() + Duration::from_secs(90);
+    let mut clicked = false;
+    loop {
+        let st = ctx
+            .eval("(()=>{const r=window.__rdl||{};return JSON.stringify({state:r.state||''});})()")
+            .unwrap_or(serde_json::Value::Null);
+        let state = st.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        if state == "klik" {
+            clicked = true;
+            break;
+        }
+        if state == "gagal" || Instant::now() >= deadline_fetch {
+            break;
+        }
+        sleep(2);
+    }
+    if !clicked {
+        ctx.log("rescue: fetch di halaman gagal / tidak selesai");
+        return Err("vids_export_failed".to_string());
+    }
+    // Tunggu berkas mendarat di folder hasil, ukuran stabil.
+    let target = dir.join(&file_name);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut last_size: u64 = 0;
+    loop {
+        let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        if size > 0 && size == last_size {
+            ctx.log(&format!(
+                "berkas hasil (RESCUE {kind}): {file_name} ({size} byte)"
+            ));
+            return Ok(());
+        }
+        last_size = size;
+        if Instant::now() >= deadline {
+            ctx.log("rescue: berkas tidak mendarat di folder hasil");
+            return Err("vids_export_failed".to_string());
+        }
+        sleep(3);
+    }
+}
