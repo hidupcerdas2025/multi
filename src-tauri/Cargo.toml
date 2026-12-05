@@ -1,6 +1,6 @@
 [package]
 name = "akariumulti"
-version = "3.1.0"
+version = "3.3.0"
 edition = "2021"
 
 [lib]
@@ -20,9 +20,19 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tauri-plugin-process = "2"
 machine-uid = "0.3.0"
+tiny_http = "0.12"
+base64 = "0.22"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+tauri-plugin-dialog = "2"
+
+# Untuk klik terpercaya lewat protokol DevTools WebView2 (CDP).
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38"
+windows-core = "0.61"
+# Untuk jendela WebView2 bersih (clean_webview.rs): API Win32 mentah.
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
