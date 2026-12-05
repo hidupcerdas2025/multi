@@ -613,7 +613,45 @@ fn set_duration(ctx: &mut Ctx, dur: u32) -> Result<(), String> {
     ))
 }
 
+/// Pastikan mode Agen Flow MATI sebelum menyentuh setelan.
+/// Terbukti live 2026-12-05 (Qihanreyus): selama agen aktif,
+/// chip 'Pemicu setelan' TIDAK ADA di komposer — tempatnya
+/// digantikan tombol 'Setelan agen' dan panel obrolan agen —
+/// jadi pemilih model/rasio/resolusi tidak bisa muncul sama
+/// sekali. Mematikan agen (klik tombol 'Agen Flow' sampai
+/// ikonnya 'spark_off') mengembalikan komposer klasik beserta
+/// chip setelannya. Keadaan terbaca dari teks tombol agen:
+/// mengandung 'spark_off' = mati; 'spark' polos = menyala.
+fn ensure_agent_off(ctx: &mut Ctx) -> Result<(), String> {
+    let probe = "(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'')==='Agen Flow');if(!b)return JSON.stringify({found:false});const t=b.textContent||'';const r=b.getBoundingClientRect();return JSON.stringify({found:true,on:!t.includes('spark_off'),pt:(r.width>0&&r.height>0)?{x:r.x+r.width/2,y:r.y+r.height/2}:null});})()";
+    let v = ctx.eval(probe).map_err(|e| format!("flow_settings_failed: {e}"))?;
+    if v.get("found").and_then(|x| x.as_bool()) != Some(true) {
+        // Tombol agen tidak ada (varian UI lain) — lanjut saja;
+        // open_settings menilai dari ada/tidaknya radio.
+        return Ok(());
+    }
+    if v.get("on").and_then(|x| x.as_bool()) != Some(true) {
+        return Ok(());
+    }
+    let pt = v.get("pt").cloned().unwrap_or(Value::Null);
+    ctx.click_pt(&pt, "Agen Flow", "flow_settings_failed")?;
+    ctx.log("agen Flow dimatikan (mengembalikan chip setelan klasik)");
+    let flipped = ctx.wait_for(
+        "(()=>JSON.stringify([...document.querySelectorAll('button')].some(e=>(e.getAttribute('aria-label')||'')==='Pemicu setelan')||(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'')==='Agen Flow');return b?(b.textContent||'').includes('spark_off'):false;})()))()",
+        6,
+        400,
+    );
+    if !flipped {
+        return Err(
+            "flow_settings_failed: agen Flow tidak mau mati (chip setelan tidak muncul)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn apply_settings(ctx: &mut Ctx, job: &Job, params: &Params) -> Result<(), String> {
+    ensure_agent_off(ctx)?;
     open_settings(ctx)?;
     pick_radio(ctx, "Video", "jenis Video")?;
     if job.mode == "assets_to_video" {
