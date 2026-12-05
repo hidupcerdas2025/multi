@@ -1893,20 +1893,32 @@ fn generate_and_download(
             if ctx.click(dx, dy, "menu Download", "flow_download_failed").is_err() {
                 continue;
             }
-            sleep(2);
             let want_res = if params.download_resolution.is_empty() {
                 "Ukuran asli"
             } else {
                 params.download_resolution.as_str()
             };
-            let res = find_fresh_menu_item(ctx, &sub_before, "want", want_res)
-                .or_else(|| {
-                    if want_res != "Ukuran asli" {
-                        find_fresh_menu_item(ctx, &sub_before, "want", "Ukuran asli")
-                    } else {
-                        None
-                    }
-                });
+            // Submenu resolusi adalah menu kaskade hover: terbukti
+            // live (Werosditan, 2026-12-05) bisa butuh ±2,5 dtk
+            // untuk tampil sesudah klik Download, sedangkan
+            // pembacaan sekali tembak di ±2 dtk meleset dan
+            // menggagalkan unduhan (kasus leggingA (4)). Tunggu
+            // dengan polling sampai ±7 dtk sebelum menyerah.
+            let mut res = None;
+            for _ in 0..17 {
+                res = find_fresh_menu_item(ctx, &sub_before, "want", want_res)
+                    .or_else(|| {
+                        if want_res != "Ukuran asli" {
+                            find_fresh_menu_item(ctx, &sub_before, "want", "Ukuran asli")
+                        } else {
+                            None
+                        }
+                    });
+                if res.is_some() {
+                    break;
+                }
+                sleep_ms(400);
+            }
             let Some((rx, ry)) = res else {
                 dismiss_menu(ctx);
                 continue;
