@@ -554,7 +554,6 @@ fn install_auto_download_permission<R: Runtime>(webview: &tauri::Webview<R>) {
                             == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS.0
                     {
                         let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
-                        let _ = args.SetHandled(true);
                     }
                 }
             }
