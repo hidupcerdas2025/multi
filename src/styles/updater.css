@@ -1,5 +1,5 @@
 .update-progress {
   flex-basis: 100%;
-  color: #aaf28f;
+  color: var(--ok-soft);
   font-size: 0.8rem;
 }
