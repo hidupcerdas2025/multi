@@ -297,8 +297,10 @@ fn run_steps(
     jobs::open_account_on_main_thread(app, &job.account_id)?;
     sleep_ms(1200);
     guard_no_popup(ctx)?;
+    guard_cookie_bar(ctx)?;
     open_editor(ctx)?;
     guard_no_popup(ctx)?;
+    guard_cookie_bar(ctx)?;
     abort_if_warned(app, ctx, "sesudah editor terbuka")?;
 
     // 2) Setelan generate (panel setelan Flow).
@@ -498,6 +500,53 @@ fn guard_no_popup(ctx: &mut Ctx) -> Result<(), String> {
         }
         Some(t) => Err(popup_blocked_error(&t)),
     }
+}
+
+/// Penjaga bilah cookie: bilah persetujuan cookie Google
+/// (elemen [id^="glue-cookie-notification-bar"]) muncul di
+/// bagian bawah halaman Flow pada profil yang belum pernah
+/// menanggapinya, dan tingginya menutupi chip "Pemicu
+/// setelan" komposer — terbukti live 2026-12-05 di
+/// Siskibones: job mati di flow_settings_failed ("panel
+/// setelan tidak tampil") sampai bilah ditutup manual lewat
+/// klik "No thanks" (pilihan tersimpan per profil, jadi
+/// cukup sekali per akun). Penjaga ini menutupnya sendiri
+/// di tahap pembuka: cari tombol "No thanks" (cadangan:
+/// "Agree"/"Setuju") di dalam bilah, klik, lalu pastikan
+/// bilahnya hilang; masih tampil atau tombolnya tidak
+/// ditemukan = job berhenti dengan pesan yang bisa
+/// ditindaklanjuti pemilik akun, sebelum kredit tersentuh.
+fn guard_cookie_bar(ctx: &mut Ctx) -> Result<(), String> {
+    let probe = "(()=>{const b=document.querySelector('[id^=\"glue-cookie-notification-bar\"]');if(!b)return JSON.stringify({found:false});const r=b.getBoundingClientRect();if(r.width===0||r.height===0)return JSON.stringify({found:false});const inBar=[...b.querySelectorAll('button')];const pool=inBar.length?inBar:[...document.querySelectorAll('button')];const pick=pool.find(e=>/no thanks/i.test(e.textContent||''))||pool.find(e=>/^(agree|setuju)$/i.test((e.textContent||'').trim()));if(!pick)return JSON.stringify({found:true,btn:false});const q=pick.getBoundingClientRect();if(q.width===0||q.height===0)return JSON.stringify({found:true,btn:false});return JSON.stringify({found:true,btn:true,label:(pick.textContent||'').trim(),x:q.x+q.width/2,y:q.y+q.height/2});})()";
+    let Ok(v) = ctx.eval(probe) else {
+        return Ok(());
+    };
+    if v.get("found").and_then(|x| x.as_bool()) != Some(true) {
+        return Ok(());
+    }
+    let blocked = |detail: &str| -> String {
+        format!(
+            "flow_cookie_blocked: Bilah persetujuan cookie Google menutupi bagian bawah layar Flow ({detail}). Yang perlu dilakukan: buka akun ini di aplikasi, klik \"No thanks\" pada bilah cookie di bagian bawah halaman Flow, kemudian jalankan ulang job ini."
+        )
+    };
+    if v.get("btn").and_then(|x| x.as_bool()) != Some(true) {
+        return Err(blocked("tombol tutupnya tidak ditemukan"));
+    }
+    let label = v
+        .get("label")
+        .and_then(|x| x.as_str())
+        .unwrap_or("No thanks")
+        .to_string();
+    let pt = serde_json::json!({"found": true, "x": v["x"], "y": v["y"]});
+    ctx.click_pt(&pt, &format!("tombol {label} (bilah cookie)"), "flow_cookie_blocked")?;
+    sleep_ms(1000);
+    if let Ok(v2) = ctx.eval(probe) {
+        if v2.get("found").and_then(|x| x.as_bool()) == Some(true) {
+            return Err(blocked("masih tampil sesudah tombolnya diklik"));
+        }
+    }
+    ctx.log("bilah cookie Google ditutup otomatis - job dilanjutkan");
+    Ok(())
 }
 
 fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
