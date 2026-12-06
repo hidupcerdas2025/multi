@@ -1599,6 +1599,9 @@ interface AutomationSettings {
   vid_duration: number
   vid_count: number
   vid_download_resolution: string
+  vids_duration: number
+  vids_ratio: string
+  vids_resolution: string
   gap_min_secs: number
   gap_max_secs: number
   daily_cap: number
@@ -2287,6 +2290,32 @@ function AutomationPage() {
             <option value="1080p">1080p (khusus akun Pro)</option>
           </select>
           <p>Pilihan unduhan mengikuti resolusi saat video dibuat; 1080p hanya muncul pada akun Pro, dan pilihan yang tidak tersedia akan jatuh ke ukuran asli.</p>
+        </div>
+      </section>
+
+      <section>
+        <div>
+          <div className="eyebrow panel-title">DEFAULT VIDS</div>
+          <h2>Default job Google Vids</h2>
+          <p>Dipakai bila job klip Vids dari chat tidak menyebut rincian klip. Model selalu Omni dan hasilnya selalu 1 klip.</p>
+          <label style={AUTO_LABEL_STYLE}>Durasi (detik)</label>
+          <select value={settings.vids_duration} onChange={(e) => upd({ vids_duration: num(e.target.value, 10) })} style={AUTO_INPUT_STYLE}>
+            {[3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((d) => (
+              <option key={d} value={d}>{d} dtk</option>
+            ))}
+          </select>
+          <p>Kuota akun Vids gratis 60 detik per hari — durasi besar cepat menghabiskan kuota harian akun.</p>
+          <label style={AUTO_LABEL_STYLE}>Rasio</label>
+          <select value={settings.vids_ratio} onChange={(e) => upd({ vids_ratio: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option>9:16</option>
+            <option>16:9</option>
+          </select>
+          <label style={AUTO_LABEL_STYLE}>Resolusi</label>
+          <select value={settings.vids_resolution} onChange={(e) => upd({ vids_resolution: e.target.value })} style={AUTO_INPUT_STYLE}>
+            <option>720p</option>
+            <option>1080p</option>
+          </select>
+          <p>1080p hanya akun Pro; pada akun gratis pilihan itu jatuh ke 720p.</p>
         </div>
       </section>
 
