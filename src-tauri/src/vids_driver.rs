@@ -1146,15 +1146,21 @@ fn insert_clip(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 /// Nama batang (tanpa ekstensi) untuk berkas hasil job ini:
-/// nama pilihan pengirim (job.result_name, mis. nama folder
-/// bahan dari skrip batch) atau bawaan vids-<8 id job>.
+/// "vids-" + nama pilihan pengirim (job.result_name, mis.
+/// nama folder bahan dari skrip batch) atau bawaan
+/// vids-<8 id job>. Prefiks "vids-" membedakan hasil Vids
+/// dari hasil Flow di folder hasil yang sama (keputusan
+/// user 2026-12-06); nama yang sudah berprefiks "vids-"
+/// tidak digandakan.
 fn result_stem(job: &Job) -> String {
     let custom = job.result_name.trim();
     if custom.is_empty() {
         let short: String = job.id.chars().take(8).collect();
         format!("vids-{short}")
-    } else {
+    } else if custom.to_lowercase().starts_with("vids-") {
         custom.to_string()
+    } else {
+        format!("vids-{custom}")
     }
 }
 
