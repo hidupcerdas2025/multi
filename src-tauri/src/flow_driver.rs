@@ -215,9 +215,9 @@ const galleryNameByBlob=()=>{const map={};const all=document.querySelectorAll('b
 const durationDisplay=()=>{let found=null;[...document.querySelectorAll('div, span, p, label')].forEach(el=>{if(found!==null||el.children.length>0)return;const t=(el.textContent||'').replace(/\s+/g,' ').trim();const m=/^(\d+)\s*Dtk$/i.exec(t);if(m)found=parseInt(m[1],10);});return found;};
 const CHROME_TITLES={'Ciutkan':1,'Semua media':1,'Gambar':1,'Video':1,'Karakter':1,'Adegan':1,'Upload':1,'Favorit':1,'Gunakan kembali perintah':1,'Opsi lainnya':1,'Beranda':1,'Telusuri':1,'Setelan':1,'Bantuan produk':1};
 const ICON_WORDS={image:1,videocam:1,movie:1,play_circle:1,dashboard:1,accessibility_new:1,drive_folder_upload:1,folder:1,delete:1,add:1,search:1,help:1,settings_2:1,more_vert:1,home:1,filter_list:1,spark_off:1,arrow_forward:1,push_pin:1,keyboard_arrow_up:1,keyboard_return:1,favorite:1,redo:1,download:1,share:1,edit:1,flag:1,content_copy:1,video_library:1,photo_library:1,play_movies:1,add_2:1,left_panel_close:1};
-const mediaCards=()=>{const btns=[...document.querySelectorAll('button')];const cards=[];btns.forEach((b,i)=>{if((b.getAttribute('aria-label')||'')!=='Favorit')return;const prev=btns[i-1];let title=prev?ctext(prev):'';const firstWord=title.split(' ')[0];if(ICON_WORDS[firstWord]||(/^[a-z0-9_]+$/.test(firstWord)&&firstWord.indexOf('_')>=0&&firstWord.indexOf('.')<0)){title=title.slice(firstWord.length).trim();}if(!title||CHROME_TITLES[title])return;if(title.indexOf('Ciutkan')>=0)return;if(/^[a-z0-9_]+$/.test(title)&&title.indexOf('.')<0)return;let opt=null;for(let j=i;j<Math.min(btns.length,i+4);j++){if((btns[j].getAttribute('aria-label')||'')==='Opsi lainnya'){opt=btns[j];break;}}if(opt)cards.push({title:title,opt:opt,btn:prev});});return cards;};
+const mediaCards=()=>{const btns=[...document.querySelectorAll('button')];const cards=[];btns.forEach((b,i)=>{if((b.getAttribute('aria-label')||'')!=='Favorit')return;const prev=btns[i-1];let title=prev?ctext(prev):'';const firstWord=title.split(' ')[0];if(ICON_WORDS[firstWord]||(/^[a-z0-9_]+$/.test(firstWord)&&firstWord.indexOf('_')>=0&&firstWord.indexOf('.')<0)){title=title.slice(firstWord.length).trim();}if(!title||CHROME_TITLES[title])return;if(title.indexOf('Ciutkan')>=0)return;if(/^[a-z0-9_]+$/.test(title)&&title.indexOf('.')<0)return;let opt=null;for(let j=i;j<Math.min(btns.length,i+4);j++){if((btns[j].getAttribute('aria-label')||'')==='Opsi lainnya'){opt=btns[j];break;}}if(opt)cards.push({title:title,opt:opt,btn:prev,tile:b.closest('FLOW-GRID-TILE-CONTAINER')});});return cards;};
 const previewTarget=()=>{const btns=[...document.querySelectorAll('button')];for(let i=0;i<btns.length;i++){if((btns[i].getAttribute('aria-label')||'')!=='Favorit')continue;const prevTx=i>0?(btns[i-1].innerText||'').replace(/\s+/g,' ').trim():'';const prevIsTitle=prevTx&&!CHROME_TITLES[prevTx]&&prevTx.indexOf('Ciutkan')<0&&!/^[a-z0-9_]+$/.test(prevTx);if(prevIsTitle)continue;let opt=null;let j=i;for(;j<Math.min(btns.length,i+4);j++){if((btns[j].getAttribute('aria-label')||'')==='Opsi lainnya'){opt=btns[j];break;}}if(!opt)continue;let title='';for(let k=j+1;k<Math.min(btns.length,j+3);k++){const tx=ctext(btns[k]);if(tx){title=tx;break;}}if(title)return {title:title,opt:opt};}return null;};
-const newTitleTargets=before=>{const out=[];const btns=[...document.querySelectorAll('button')];for(let i=0;i<btns.length;i++){const tx=ctext(btns[i]);if(!tx||before[tx])continue;const bareTx=tx.replace(/^(play_circle|videocam|movie|image)\s+/,'');if(bareTx.length<10||bareTx.indexOf(' ')<0)continue;if(CHROME_TITLES[tx]||tx.indexOf('Ciutkan')>=0)continue;let opt=null;for(let k=i-1;k>=Math.max(0,i-3)&&!opt;k--){if((btns[k].getAttribute('aria-label')||'')==='Opsi lainnya')opt=btns[k];}for(let j=i+1;j<Math.min(btns.length,i+5)&&!opt;j++){if((btns[j].getAttribute('aria-label')||'')==='Opsi lainnya')opt=btns[j];}if(opt)out.push({title:tx,opt:opt,btn:btns[i]});}return out;};
+const newTitleTargets=before=>{const out=[];const btns=[...document.querySelectorAll('button')];for(let i=0;i<btns.length;i++){const tx=ctext(btns[i]);if(!tx||before[tx])continue;const bareTx=tx.replace(/^(play_circle|videocam|movie|image)\s+/,'');if(bareTx.length<10||bareTx.indexOf(' ')<0)continue;if(CHROME_TITLES[tx]||tx.indexOf('Ciutkan')>=0)continue;let opt=null;for(let k=i-1;k>=Math.max(0,i-3)&&!opt;k--){if((btns[k].getAttribute('aria-label')||'')==='Opsi lainnya')opt=btns[k];}for(let j=i+1;j<Math.min(btns.length,i+5)&&!opt;j++){if((btns[j].getAttribute('aria-label')||'')==='Opsi lainnya')opt=btns[j];}if(opt)out.push({title:tx,opt:opt,btn:btns[i],tile:btns[i].closest('FLOW-GRID-TILE-CONTAINER')});}return out;};
 "#;
 
 /// Bungkus ekspresi utama dengan prelud dan kembalikan string
@@ -1512,7 +1512,7 @@ fn eval_new_targets(ctx: &Ctx, before_texts: &HashSet<String>) -> Vec<serde_json
         .map(|t| (t.clone(), serde_json::Value::Bool(true)))
         .collect();
     let main = format!(
-        "(()=>{{const before={};const ts=newTitleTargets(before);return {{targets:ts.map(t=>({{title:t.title,opt:pt(t.opt),btn:pt(t.btn)}}))}};}})()",
+        "(()=>{{const before={};const ts=newTitleTargets(before);return {{targets:ts.map(t=>({{title:t.title,opt:pt(t.opt),btn:pt(t.btn),tile:pt(t.tile)}}))}};}})()",
         serde_json::Value::Object(before_obj)
     );
     ctx.eval(&script(&main))
@@ -1622,6 +1622,156 @@ fn rename_result(
             "PERINGATAN: gagal mengganti nama hasil ({e}); berkas asli tetap di folder hasil"
         )),
     }
+}
+
+/// Tunggu item submenu resolusi muncul dengan polling
+/// sampai ±7 dtk: menu kaskade hover terbukti live bisa
+/// butuh ±2,5 dtk sesudah klik induknya, sedangkan
+/// pembacaan sekali tembak di ±2 dtk meleset dan
+/// menggagalkan unduhan (kasus leggingA (4), 2026-12-05).
+fn poll_resolution(
+    ctx: &mut Ctx,
+    before: &HashSet<String>,
+    want_res: &str,
+) -> Option<(f64, f64)> {
+    for _ in 0..17 {
+        let hit = find_fresh_menu_item(ctx, before, "want", want_res).or_else(|| {
+            if want_res != "Ukuran asli" {
+                find_fresh_menu_item(ctx, before, "want", "Ukuran asli")
+            } else {
+                None
+            }
+        });
+        if hit.is_some() {
+            return hit;
+        }
+        sleep_ms(400);
+    }
+    None
+}
+
+/// Tahap akhir jalur editor: submenu resolusi -> klik ->
+/// verifikasi berkas mendarat -> ganti nama hasil.
+fn finish_editor_download(
+    ctx: &mut Ctx,
+    job: &Job,
+    want_res: &str,
+    dl_dir: &std::path::Path,
+    dir_before: &std::collections::HashMap<String, u64>,
+    sub_before: &HashSet<String>,
+    ordinal: usize,
+) -> bool {
+    let Some((rx, ry)) = poll_resolution(ctx, sub_before, want_res) else {
+        dismiss_menu(ctx);
+        ctx.log("jalur editor: submenu resolusi tidak tampil");
+        return false;
+    };
+    if ctx
+        .click(rx, ry, &format!("resolusi {want_res} (editor)"), "flow_download_failed")
+        .is_err()
+    {
+        return false;
+    }
+    ctx.log(&format!("jalur editor: resolusi diklik: {want_res}"));
+    match wait_new_file(dl_dir, dir_before, 90) {
+        Some(name) => {
+            ctx.log(&format!(
+                "unduhan (jalur editor) terverifikasi di folder hasil: {name}"
+            ));
+            rename_result(ctx, dl_dir, &name, job, ordinal);
+            true
+        }
+        None => {
+            ctx.log(
+                "jalur editor: klik unduh terkirim tetapi tidak ada berkas baru dalam 90 dtk",
+            );
+            false
+        }
+    }
+}
+
+/// Jalur editor untuk mengunduh hasil: dipakai bila
+/// tombol "Opsi lainnya" kartu tidak terbaca dari grid.
+/// Tata letak grid menyembunyikan tombol kartu sampai
+/// hover (rect 0x0) sehingga titik menu tidak pernah
+/// terbaca — terbukti live 2026-12-06 di Gisanvutin: dua
+/// percobaan job 180e4927 mati di "menu kartu tidak
+/// terbaca" sebelum menu unduh sempat dibuka. Klik
+/// tengah kartu membuka editor; di sana unduh lewat
+/// tombol "Download media" langsung (varian editor
+/// media, Werosditan 2026-12-05) atau menu "Opsi
+/// lainnya" di bilah atas -> "Download media" (varian
+/// editor adegan, Gisanvutin 2026-12-06) — keduanya
+/// terbukti live lewat penyelamatan manual.
+fn download_via_editor(
+    ctx: &mut Ctx,
+    job: &Job,
+    target: &serde_json::Value,
+    want_res: &str,
+    dl_dir: &std::path::Path,
+    ordinal: usize,
+) -> bool {
+    let Some((tx, ty)) = target_point(target, "tile").or_else(|| target_point(target, "btn"))
+    else {
+        ctx.log("jalur editor: titik kartu tidak terbaca");
+        return false;
+    };
+    if ctx.click(tx, ty, "kartu (buka editor)", "flow_download_failed").is_err() {
+        return false;
+    }
+    // Tunggu bilah editor tampil: tombol unduh langsung
+    // atau titik tiga bilah atas (y < 110, geometri nyata).
+    let probe = script(
+        "(()=>{const bs=[...document.querySelectorAll('button')].filter(b=>{const r=b.getBoundingClientRect();return r.width>0&&r.height>0&&r.y<110;});const dl=bs.find(b=>(b.getAttribute('aria-label')||'')==='Download media');if(dl)return {found:true,kind:'direct',...pt(dl)};const opt=bs.find(b=>(b.getAttribute('aria-label')||'')==='Opsi lainnya');if(opt)return {found:true,kind:'menu',...pt(opt)};return {found:false};})()",
+    );
+    let mut tool = None;
+    for _ in 0..10 {
+        if let Ok(v) = ctx.eval(&probe) {
+            if v.get("found").and_then(|x| x.as_bool()) == Some(true) {
+                tool = Some(v);
+                break;
+            }
+        }
+        sleep_ms(500);
+    }
+    let Some(tool) = tool else {
+        ctx.log("jalur editor: bilah editor tidak tampil");
+        return false;
+    };
+    let kind = tool.get("kind").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let Some((px, py)) = point(&tool) else {
+        return false;
+    };
+    let dir_before = dir_snapshot(dl_dir);
+    if kind == "menu" {
+        let menu_before = menu_keys(ctx);
+        if ctx.click(px, py, "Opsi lainnya (editor)", "flow_download_failed").is_err() {
+            return false;
+        }
+        let mut item = None;
+        for _ in 0..10 {
+            item = find_fresh_menu_item(ctx, &menu_before, "want", "Download media");
+            if item.is_some() {
+                break;
+            }
+            sleep_ms(400);
+        }
+        let Some((ix, iy)) = item else {
+            dismiss_menu(ctx);
+            ctx.log("jalur editor: item Download media tidak tampil");
+            return false;
+        };
+        let sub_before = menu_keys(ctx);
+        if ctx.click(ix, iy, "Download media (editor)", "flow_download_failed").is_err() {
+            return false;
+        }
+        return finish_editor_download(ctx, job, want_res, dl_dir, &dir_before, &sub_before, ordinal);
+    }
+    let sub_before = menu_keys(ctx);
+    if ctx.click(px, py, "Download media (editor)", "flow_download_failed").is_err() {
+        return false;
+    }
+    finish_editor_download(ctx, job, want_res, dl_dir, &dir_before, &sub_before, ordinal)
 }
 
 fn generate_and_download(
@@ -1822,7 +1972,7 @@ fn generate_and_download(
             sleep_ms(1500);
             let cards = ctx
                 .eval(&script(
-                    "(()=>{const cards=mediaCards();return {cards:cards.map(c=>({title:c.title,opt:pt(c.opt),btn:pt(c.btn)}))};})()",
+                    "(()=>{const cards=mediaCards();return {cards:cards.map(c=>({title:c.title,opt:pt(c.opt),btn:pt(c.btn),tile:pt(c.tile)}))};})()",
                 ))
                 .ok();
             let card_list: Vec<serde_json::Value> = cards
@@ -1922,8 +2072,53 @@ fn generate_and_download(
                     }
                 }
             }
+            if opt_point.is_none() {
+                // Klik kartu di atas mengistirahatkan pointer
+                // di atas kartu (hover): tombol kartu yang
+                // tadinya rect 0x0 bisa kini terbaca. Pindai
+                // ulang kartu yang sama sebelum menyerah.
+                let rescan = ctx
+                    .eval(&script(
+                        "(()=>{const cards=mediaCards();return {cards:cards.map(c=>({title:c.title,opt:pt(c.opt),btn:pt(c.btn),tile:pt(c.tile)}))};})()",
+                    ))
+                    .ok();
+                if let Some(list) = rescan
+                    .as_ref()
+                    .and_then(|v| v.get("cards"))
+                    .and_then(|c| c.as_array())
+                {
+                    if let Some(c) = list.iter().find(|c| {
+                        c.get("title").and_then(|x| x.as_str()) == Some(title.as_str())
+                    }) {
+                        if let Some(p) = target_point(c, "opt") {
+                            opt_point = Some(p);
+                            ctx.log("menu kartu terbaca sesudah kartu disentuh (hover)");
+                        }
+                    }
+                }
+            }
             let Some((ox, oy)) = opt_point else {
-                ctx.log(&format!("menu kartu tidak terbaca untuk: {title}"));
+                // Menu kartu tetap tidak terbaca (tata letak
+                // grid): jatuhkan ke jalur editor.
+                let want_res = if params.download_resolution.is_empty() {
+                    "Ukuran asli"
+                } else {
+                    params.download_resolution.as_str()
+                };
+                if download_via_editor(
+                    ctx,
+                    job,
+                    target,
+                    want_res,
+                    &dl_dir,
+                    downloaded.len() + 1,
+                ) {
+                    downloaded.insert(title.clone());
+                } else {
+                    ctx.log(&format!(
+                        "menu kartu tidak terbaca dan jalur editor gagal untuk: {title}"
+                    ));
+                }
                 continue;
             };
             let menu_before = menu_keys(ctx);
@@ -1947,27 +2142,9 @@ fn generate_and_download(
             } else {
                 params.download_resolution.as_str()
             };
-            // Submenu resolusi adalah menu kaskade hover: terbukti
-            // live (Werosditan, 2026-12-05) bisa butuh ±2,5 dtk
-            // untuk tampil sesudah klik Download, sedangkan
-            // pembacaan sekali tembak di ±2 dtk meleset dan
-            // menggagalkan unduhan (kasus leggingA (4)). Tunggu
-            // dengan polling sampai ±7 dtk sebelum menyerah.
-            let mut res = None;
-            for _ in 0..17 {
-                res = find_fresh_menu_item(ctx, &sub_before, "want", want_res)
-                    .or_else(|| {
-                        if want_res != "Ukuran asli" {
-                            find_fresh_menu_item(ctx, &sub_before, "want", "Ukuran asli")
-                        } else {
-                            None
-                        }
-                    });
-                if res.is_some() {
-                    break;
-                }
-                sleep_ms(400);
-            }
+            // Submenu resolusi adalah menu kaskade hover:
+            // tunggu kemunculannya dengan polling.
+            let res = poll_resolution(ctx, &sub_before, want_res);
             let Some((rx, ry)) = res else {
                 dismiss_menu(ctx);
                 continue;
