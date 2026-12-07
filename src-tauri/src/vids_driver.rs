@@ -27,9 +27,11 @@
 //     (aria-checked) — terbukti live 2026-12-04 sore, tanpa
 //     perlu menu hover "Ukuran video".
 //   - kuota Vids berbasis DETIK: durasi maks yang bisa dipilih
-//     = sisa kuota hari itu; melampaui sisa ditolak halaman
+//     = sisa kuota bulan itu; melampaui sisa ditolak halaman
 //     dengan tooltip "Melebihi sisa kuota Anda" (teksnya ada
-//     di DOM). Akun gratis terukur 60 dtk/hari (2026-12-04).
+//     di DOM). Akun gratis 60 dtk/BULAN, reset tanggal 1
+//     (halaman resmi Google, dicek 2026-12-07); Google AI
+//     Pro 500 dtk/bulan.
 //   - klip hasil generate TERIKAT SESI: ekspor harus di sesi
 //     yang sama dengan generate; driver memang satu sesi.
 //   - aria-label kolom prompt berganti sesudah ada bahan
@@ -39,7 +41,8 @@
 // vids_panel_not_found, vids_upload_failed, vids_prompt_failed,
 // vids_settings_mismatch, vids_resolution_unavailable,
 // vids_prompt_not_accepted, vids_daily_limit,
-// vids_generation_failed, vids_generation_timeout,
+// vids_policy_rejected, vids_generation_failed,
+// vids_generation_timeout,
 // vids_insert_failed, vids_export_failed.
 // ============================================================
 
@@ -1044,6 +1047,23 @@ fn apply_settings(
     Ok(())
 }
 
+/// Pesan penolakan kebijakan di halaman Vids (ID/EN):
+/// generate tidak akan pernah mulai/selesai bila pesan ini
+/// tampil, jadi job harus berhenti cepat sebagai
+/// vids_policy_rejected — BUKAN menunggu timeout (terbukti
+/// 2026-12-06: satu job menunggu 10 menit penuh lalu gugur
+/// sebagai vids_generation_timeout padahal pesan penolakan
+/// tampil sejak awal). Penolakan adalah masalah ISI prompt,
+/// bukan akun: tidak ada penanda akun yang dicatat.
+fn policy_rejection(ctx: &mut Ctx) -> Option<String> {
+    let probe = r#"(()=>{const body=(document.body.innerText||'').toLowerCase();const hit=['melanggar persyaratan','melanggar kebijakan','violate our policies','violates our policies','violate our terms','appears to violate'].find(p=>body.includes(p));return JSON.stringify({hit:hit||null});})()"#;
+    let value = ctx.eval(probe).ok()?;
+    value
+        .get("hit")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
 /// Klik tombol generate yang benar (aria-label "Buat",
 /// textContent kosong, kanan bawah panel) dan pastikan progres
 /// benar-benar mulai; di titik inilah generate tercatat.
@@ -1061,6 +1081,10 @@ fn start_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
     let progress_script = "(()=>{const bars=document.querySelectorAll('[role=progressbar]').length;const t=document.body.innerText||'';return JSON.stringify({ok:bars>0||t.includes('Wujudkan visi')});})()";
     let mut started = ctx.wait_for(progress_script, 8, 1);
     if !started {
+        if let Some(phrase) = policy_rejection(ctx) {
+            ctx.log(&format!("pesan penolakan kebijakan terlihat: {phrase}"));
+            return Err("vids_policy_rejected".to_string());
+        }
         // Klik pertama kadang tertelan (pola terlihat berulang di
         // sesi manual 2026-12-04: slider, radio, dan Buat sendiri
         // masing-masing pernah butuh klik kedua) — cari tombolnya
@@ -1074,6 +1098,10 @@ fn start_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
         started = ctx.wait_for(progress_script, 20, 2);
     }
     if !started {
+        if let Some(phrase) = policy_rejection(ctx) {
+            ctx.log(&format!("pesan penolakan kebijakan terlihat: {phrase}"));
+            return Err("vids_policy_rejected".to_string());
+        }
         return Err("vids_generation_failed".to_string());
     }
     let count = automation_store::record_vids_generate(app, &ctx.account_id);
@@ -1085,12 +1113,16 @@ fn start_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
 /// lencana hasil muncul. Pesan batas dan error halaman dipetakan
 /// ke kode errornya.
 fn wait_generation(app: &AppHandle, ctx: &mut Ctx) -> Result<(), String> {
-    let snapshot = r#"(()=>{const comp=document.querySelector('[role=complementary]');const t=comp?(comp.innerText||''):'';const btns=[...document.querySelectorAll('button')].map(b=>(b.textContent||'').trim());const body=document.body.innerText||'';const limit=['mencapai batas','telah mencapai batas','batas pembuatan','melebihi sisa kuota','daily limit','reached your limit','too many videos'].find(p=>body.toLowerCase().includes(p));const err=['Terjadi error','Tidak dapat membuat','Gagal membuat'].find(p=>body.includes(p));return JSON.stringify({bars:document.querySelectorAll('[role=progressbar]').length,sisipkan:btns.includes('Sisipkan'),badge:/\d+p • \d+:\d+/.test(t),batal:btns.includes('Batal'),limit:limit||null,err:err||null});})()"#;
+    let snapshot = r#"(()=>{const comp=document.querySelector('[role=complementary]');const t=comp?(comp.innerText||''):'';const btns=[...document.querySelectorAll('button')].map(b=>(b.textContent||'').trim());const body=document.body.innerText||'';const limit=['mencapai batas','telah mencapai batas','batas pembuatan','melebihi sisa kuota','daily limit','reached your limit','too many videos'].find(p=>body.toLowerCase().includes(p));const err=['Terjadi error','Tidak dapat membuat','Gagal membuat'].find(p=>body.includes(p));const rej=['melanggar persyaratan','melanggar kebijakan','violate our policies','violates our policies','violate our terms','appears to violate'].find(p=>body.toLowerCase().includes(p));return JSON.stringify({bars:document.querySelectorAll('[role=progressbar]').length,sisipkan:btns.includes('Sisipkan'),badge:/\d+p • \d+:\d+/.test(t),batal:btns.includes('Batal'),limit:limit||null,err:err||null,rej:rej||null});})()"#;
     let deadline = Instant::now() + Duration::from_secs(10 * 60);
     loop {
         let value = ctx
             .eval(snapshot)
             .map_err(|e| format!("vids_generation_failed: {e}"))?;
+        if let Some(rej) = value.get("rej").and_then(|v| v.as_str()) {
+            ctx.log(&format!("pesan penolakan kebijakan terlihat: {rej}"));
+            return Err("vids_policy_rejected".to_string());
+        }
         if let Some(limit) = value.get("limit").and_then(|v| v.as_str()) {
             ctx.log(&format!("pesan batas Vids terlihat: {limit}"));
             automation_store::mark_vids_limit(app, &ctx.account_id);
@@ -1146,15 +1178,21 @@ fn insert_clip(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 /// Nama batang (tanpa ekstensi) untuk berkas hasil job ini:
-/// nama pilihan pengirim (job.result_name, mis. nama folder
-/// bahan dari skrip batch) atau bawaan vids-<8 id job>.
+/// "vids-" + nama pilihan pengirim (job.result_name, mis.
+/// nama folder bahan dari skrip batch) atau bawaan
+/// vids-<8 id job>. Prefiks "vids-" membedakan hasil Vids
+/// dari hasil Flow di folder hasil yang sama (keputusan
+/// user 2026-12-06); nama yang sudah berprefiks "vids-"
+/// tidak digandakan.
 fn result_stem(job: &Job) -> String {
     let custom = job.result_name.trim();
     if custom.is_empty() {
         let short: String = job.id.chars().take(8).collect();
         format!("vids-{short}")
-    } else {
+    } else if custom.to_lowercase().starts_with("vids-") {
         custom.to_string()
+    } else {
+        format!("vids-{custom}")
     }
 }
 

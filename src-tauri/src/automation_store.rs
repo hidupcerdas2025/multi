@@ -609,16 +609,22 @@ pub fn get_credits_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<CreditEntry
 // ============================================================
 // Pemakaian Google Vids per akun (mode vids_clip, 2026-12-04)
 //
-// Vids tidak menampilkan kredit; batas amannya adalah jumlah
-// generate per akun per hari. Setiap klik "Buat" yang benar-benar
-// memulai generate dicatat driver di AppLocalData/
-// automation-vids.json: {account_id, date (YYYY-MM-DD lokal),
-// count, limit_hit}. Worker menolak job vids_clip baru untuk
-// akun yang count-nya mencapai setelan vids_daily_cap, dan
-// driver berhenti dengan "vids_daily_limit" (menandai limit_hit)
-// bila halaman Vids sendiri menampilkan pesan batasnya — angka
-// batas asli Vids belum diketahui, jadi dua lapis ini saling
-// menjaga.
+// Vids tidak menampilkan kredit; kuota asli Google adalah
+// DETIK PER BULAN (gratis 60 dtk, AI Pro 500 dtk; reset
+// tanggal 1 — halaman resmi Google, dicek 2026-12-07).
+// Setiap klik "Buat" yang benar-benar memulai generate
+// dicatat driver di AppLocalData/automation-vids.json:
+// {account_id, date (YYYY-MM-DD lokal), count, limit_hit}.
+// Worker menolak job vids_clip baru untuk akun yang
+// count-nya mencapai setelan vids_daily_cap (batas laju
+// harian panel, bukan kuota Google), dan driver berhenti
+// dengan "vids_daily_limit" (menandai limit_hit) bila
+// halaman Vids sendiri menampilkan pesan batasnya.
+// PENTING: limit_hit berlaku SEBULAN PENUH — akun yang
+// kena batas tidak dipilih lagi sampai bulan berganti,
+// karena kuota Google tidak pulih sebelum tanggal 1
+// (terbukti 2026-12-06: tanda yang kedaluwarsa harian
+// membuat picker memilih lagi akun yang masih limit).
 // ============================================================
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -673,17 +679,24 @@ fn save_vids_usage<R: Runtime>(
     Ok(())
 }
 
-/// (jumlah generate hari ini, apakah pesan batas Vids sudah
-/// terlihat hari ini) untuk satu akun.
+/// (jumlah generate hari ini, apakah akun sedang kena batas
+/// kuota Vids bulan ini) untuk satu akun. Hitungan tetap
+/// harian (untuk batas laju panel), tetapi limit_hit dicari
+/// di SELURUH entri bulan berjalan: kuota Google bulanan,
+/// jadi tanda batas tidak boleh kedaluwarsa tengah bulan.
 pub fn vids_usage_today<R: Runtime>(app: &AppHandle<R>, account_id: &str) -> (u32, bool) {
     let today = today_local();
-    match load_vids_usage(app)
-        .into_iter()
+    let month = &today[..7];
+    let entries = load_vids_usage(app);
+    let count = entries
+        .iter()
         .find(|e| e.account_id == account_id && e.date == today)
-    {
-        Some(entry) => (entry.count, entry.limit_hit),
-        None => (0, false),
-    }
+        .map(|e| e.count)
+        .unwrap_or(0);
+    let limit_hit = entries
+        .iter()
+        .any(|e| e.account_id == account_id && e.limit_hit && e.date.starts_with(month));
+    (count, limit_hit)
 }
 
 /// Catat satu generate Vids yang benar-benar dimulai (klik Buat
@@ -711,8 +724,9 @@ pub fn record_vids_generate<R: Runtime>(app: &AppHandle<R>, account_id: &str) ->
     count
 }
 
-/// Tandai akun kena pesan batas Vids hari ini: job vids_clip
-/// berikutnya untuk akun ini ditolak worker sampai besok.
+/// Tandai akun kena pesan batas Vids: job vids_clip
+/// berikutnya untuk akun ini ditolak worker sampai bulan
+/// berganti (kuota Google reset tanggal 1).
 pub fn mark_vids_limit<R: Runtime>(app: &AppHandle<R>, account_id: &str) {
     let today = today_local();
     let mut entries = load_vids_usage(app);
