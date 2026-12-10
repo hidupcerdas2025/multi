@@ -238,8 +238,8 @@ function Kirim-SatuJob {
   if ($Duration)    { $job.duration = $Duration }
   if ($Count)       { $job.count = $Count }
   # Kosong = ikuti default panel Otomasi AI (Tahap 5 2b-1). Jangan isi Model
-  # di sini kecuali mau menimpa - default panel saat ini masih Omni 1.1 Flash
-  # (dihentikan 5 Des); ganti dulu ke Omni 1.2 Flash sesudah job bukti lolos.
+  # di sini kecuali mau menimpa - default aplikasi saat ini Omni 1.2 Flash
+  # (Omni 1.1 sudah dihentikan), durasi 8 dtk; gambar Nano Banana 3.
 
   $body = $job | ConvertTo-Json -Depth 5
   # WAJIB byte UTF-8: body string PowerShell 5.1 dikirim sebagai ANSI,

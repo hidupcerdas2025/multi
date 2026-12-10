@@ -117,13 +117,13 @@ fn default_true() -> bool {
 }
 
 fn default_img_model() -> String {
-    "Nano Banana 2.1".to_string()
+    "Nano Banana 3".to_string()
 }
 fn default_img_ratio() -> String {
     "9:16".to_string()
 }
 fn default_vid_model() -> String {
-    "Omni 1.1 Flash".to_string()
+    "Omni 1.2 Flash".to_string()
 }
 fn default_vid_ratio() -> String {
     "16:9".to_string()
@@ -132,7 +132,7 @@ fn default_vid_resolution() -> String {
     "360p".to_string()
 }
 fn default_vid_duration() -> u32 {
-    4
+    8
 }
 fn default_vids_duration() -> u32 {
     10

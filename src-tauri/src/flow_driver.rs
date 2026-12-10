@@ -713,7 +713,7 @@ fn pick_model(ctx: &mut Ctx, name: &str) -> Result<(), String> {
     }
 }
 
-/// Atur durasi: radio dulu (Omni 1.1/Veo), selain itu slider
+/// Atur durasi: radio dulu (Veo), selain itu slider (Omni)
 /// "Durasi" digeser dengan KLIK ASLI pada kotak thumb / relnya
 /// selangkah demi selangkah sambil membaca teks tampilan —
 /// padanan manual dari kalibrasi setter milik skrip, tanpa

@@ -2214,9 +2214,9 @@ function AutomationPage() {
           <p>Dipakai bila job dari chat tidak menyebut model/rasio/jumlah.</p>
           <label style={AUTO_LABEL_STYLE}>Model</label>
           <select value={settings.img_model} onChange={(e) => upd({ img_model: e.target.value })} style={AUTO_INPUT_STYLE}>
-            <option>Nano Banana Pro</option>
             <option>Nano Banana 2 Lite</option>
             <option>Nano Banana 2.1</option>
+            <option>Nano Banana 3</option>
           </select>
           <label style={AUTO_LABEL_STYLE}>Rasio</label>
           <select value={settings.img_ratio} onChange={(e) => upd({ img_ratio: e.target.value })} style={AUTO_INPUT_STYLE}>
@@ -2249,10 +2249,7 @@ function AutomationPage() {
           <label style={AUTO_LABEL_STYLE}>Model</label>
           <select value={settings.vid_model} onChange={(e) => { const m = e.target.value; if (m !== "Omni 1.2 Flash" && settings.vid_duration > 10) { upd({ vid_model: m, vid_duration: 10 }) } else { upd({ vid_model: m }) } }} style={AUTO_INPUT_STYLE}>
             <option>Omni 1.2 Flash</option>
-            <option>Omni 1.1 Flash</option>
             <option>Veo 3.1 - Lite</option>
-            <option>Veo 3.1 - Fast</option>
-            <option>Veo 3.1 - Quality</option>
           </select>
           <label style={AUTO_LABEL_STYLE}>Rasio</label>
           <select value={settings.vid_ratio} onChange={(e) => upd({ vid_ratio: e.target.value })} style={AUTO_INPUT_STYLE}>
@@ -2265,7 +2262,7 @@ function AutomationPage() {
             <option>720p</option>
           </select>
           <label style={AUTO_LABEL_STYLE}>Durasi (detik)</label>
-          <select value={settings.vid_duration} onChange={(e) => upd({ vid_duration: num(e.target.value, 4) })} style={AUTO_INPUT_STYLE}>
+          <select value={settings.vid_duration} onChange={(e) => upd({ vid_duration: num(e.target.value, 8) })} style={AUTO_INPUT_STYLE}>
             {[3, 4, 5, 6, 7, 8, 9, 10].map((d) => (
               <option key={d} value={d}>{d} dtk</option>
             ))}
