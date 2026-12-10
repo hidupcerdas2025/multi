@@ -250,6 +250,15 @@ pub fn open<R: Runtime>(
 /// Terapkan zoom setelan ke semua WebView akun yang sedang
 /// terbuka (live-apply saat setelan disimpan dari panel) —
 /// halaman langsung menyesuaikan tanpa buka ulang akun.
+/// Atur zoom satu WebView akun saja (dipakai driver Flow
+/// untuk melebarkan layout efektif selama job pada jendela
+/// sempit, lalu memulihkan zoom setelan user sesudahnya).
+pub fn set_account_zoom<R: Runtime>(app: &AppHandle<R>, account_id: &str, zoom: f64) {
+    if let Some(webview) = app.get_webview(&webview_label(account_id)) {
+        let _ = webview.set_zoom(zoom);
+    }
+}
+
 pub fn apply_page_zoom<R: Runtime>(app: &AppHandle<R>, zoom: f64) {
     let state = app.state::<WebviewManager>();
     let ids: Vec<String> = match state.cached_accounts.lock() {

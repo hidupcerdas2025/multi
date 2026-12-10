@@ -261,8 +261,22 @@ fn human_click_btn<R: Runtime>(
         send_mouse("mouseMoved", px, py, false)?;
         std::thread::sleep(Duration::from_millis(7 + jitter() % 9));
     }
+    // Kadang melampaui target sedikit lalu menetap kembali,
+    // seperti tangan manusia yang mengoreksi arah.
+    if dist > 40.0 && jitter() % 100 < 45 {
+        let over = 3.0 + (jitter() % 7) as f64;
+        send_mouse("mouseMoved", tx + dx / dist * over, ty + dy / dist * over, false)?;
+        std::thread::sleep(Duration::from_millis(40 + jitter() % 70));
+    }
     send_mouse("mouseMoved", tx, ty, false)?;
-    std::thread::sleep(Duration::from_millis(35 + jitter() % 55));
+    // Jeda sebelum menekan: biasanya singkat, sesekali lebih
+    // lama seperti manusia yang memastikan sasarannya.
+    let dwell = if jitter() % 100 < 12 {
+        240 + jitter() % 380
+    } else {
+        35 + jitter() % 75
+    };
+    std::thread::sleep(Duration::from_millis(dwell));
     send_mouse("mousePressed", tx, ty, true)?;
     std::thread::sleep(Duration::from_millis(45 + jitter() % 65));
     send_mouse("mouseReleased", tx, ty, true)?;
