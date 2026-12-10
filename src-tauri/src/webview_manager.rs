@@ -178,7 +178,39 @@ pub fn open<R: Runtime>(
             match event {
                 tauri::webview::DownloadEvent::Requested { destination, .. } => {
                     if let Some(file_name) = destination.file_name().map(|n| n.to_os_string()) {
-                        *destination = crate::automation_store::downloads_dir(&download_app).join(file_name);
+                        let dir = crate::automation_store::downloads_dir(&download_app);
+                        let mut target = dir.join(&file_name);
+                        // Jangan timpa berkas yang sudah ada: unduhan
+                        // kedua bernama sama GAGAL DIAM-DIAM di WebView2
+                        // bila jalur tujuan persis sama (terbukti live
+                        // 2026-12-10: toast "telah diunduh" muncul tetapi
+                        // berkas tidak pernah mendarat sampai berkas lama
+                        // diganti namanya). Beri akhiran (1), (2), ...
+                        // seperti Chromium.
+                        if target.exists() {
+                            let stem = target
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let ext = target
+                                .extension()
+                                .map(|e| e.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let mut n = 1u32;
+                            loop {
+                                let candidate = if ext.is_empty() {
+                                    dir.join(format!("{stem} ({n})"))
+                                } else {
+                                    dir.join(format!("{stem} ({n}).{ext}"))
+                                };
+                                if !candidate.exists() {
+                                    target = candidate;
+                                    break;
+                                }
+                                n += 1;
+                            }
+                        }
+                        *destination = target;
                     }
                     true
                 }
