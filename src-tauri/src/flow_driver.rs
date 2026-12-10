@@ -823,8 +823,32 @@ fn ensure_agent_off(ctx: &mut Ctx) -> Result<(), String> {
     let probe = "(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'')==='Agen Flow');if(!b)return JSON.stringify({found:false});const t=b.textContent||'';const r=b.getBoundingClientRect();return JSON.stringify({found:true,on:!t.includes('spark_off'),pt:(r.width>0&&r.height>0)?{x:r.x+r.width/2,y:r.y+r.height/2}:null});})()";
     let v = ctx.eval(probe).map_err(|e| format!("flow_settings_failed: {e}"))?;
     if v.get("found").and_then(|x| x.as_bool()) != Some(true) {
-        // Tombol agen tidak ada (varian UI lain) — lanjut saja;
-        // open_settings menilai dari ada/tidaknya radio.
+        // Varian panel agen TANPA tombol 'Agen Flow' (terbukti
+        // live 2026-12-10 di Rojanzumas + Pitanvade): panel agen
+        // terbuka (teks 'Setelan agen' di halaman) dan chip
+        // setelan klasik hilang, sehingga open_settings mati di
+        // 'titik tombol setelan tidak terbaca'. Menutup panel
+        // lewat tombol right_panel_close di kepala panel
+        // mengembalikan komposer klasik (terbukti manual lewat
+        // API pada Rojanzumas, chip langsung muncul).
+        let panel = ctx.eval("(()=>{const t=document.body?(document.body.innerText||''):'';if(!t.includes('Setelan agen'))return JSON.stringify({found:false});const b=[...document.querySelectorAll('button')].find(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(e.textContent||'').includes('right_panel_close');});if(!b)return JSON.stringify({found:true,pt:null});const r=b.getBoundingClientRect();return JSON.stringify({found:true,pt:{x:r.x+r.width/2,y:r.y+r.height/2}});})()");
+        if let Ok(pv) = panel {
+            if pv.get("found").and_then(|x| x.as_bool()) == Some(true) {
+                if let Some(ptv) = pv.get("pt").filter(|p| !p.is_null()).cloned() {
+                    let _ = ctx.click_pt(&ptv, "tutup panel agen", "flow_settings_failed");
+                    let flipped = ctx.wait_for(
+                        "(()=>JSON.stringify([...document.querySelectorAll('button')].some(e=>(e.getAttribute('aria-label')||'')==='Pemicu setelan')))()",
+                        6,
+                        400,
+                    );
+                    if flipped {
+                        ctx.log("panel agen ditutup (varian tanpa tombol Agen Flow) - komposer klasik kembali");
+                    }
+                }
+            }
+        }
+        // Tetap lanjut: open_settings menilai dari
+        // ada/tidaknya radio seperti sebelumnya.
         return Ok(());
     }
     if v.get("on").and_then(|x| x.as_bool()) != Some(true) {
