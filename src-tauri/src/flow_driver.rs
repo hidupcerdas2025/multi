@@ -1650,6 +1650,45 @@ fn poll_resolution(
     None
 }
 
+/// Klik DOM pada item menu yang baru muncul (padanan
+/// find_fresh_menu_item mode "want", tetapi aktivasinya
+/// element.click() di dalam halaman, bukan klik mouse CDP).
+/// WAJIB untuk item daun submenu resolusi di UI Flow baru:
+/// terbukti live 2026-12-10 bahwa klik mouse sintetis pada
+/// tombol "720p - Ukuran asli" mengantarkan urutan kejadian
+/// lengkap dan tepercaya (terekam via listener) dan menu
+/// tertutup, tetapi aksi unduh TIDAK pernah jalan — sedangkan
+/// element.click() memicu toast unduhan dan berkas mendarat.
+/// Item menu induk (Opsi lainnya, Download) tetap diklik CDP
+/// karena terbukti merespons normal.
+fn dom_click_fresh_menu_item(ctx: &Ctx, before: &HashSet<String>, want: &str) -> bool {
+    let main = format!(
+        "(()=>{{const before=new Set({before});const items=[...document.querySelectorAll('[role=\"menuitem\"]')];const key=e=>{{const r=e.getBoundingClientRect();return (e.innerText||'').trim()+'@'+Math.round(r.x)+','+Math.round(r.y)+','+Math.round(r.width)+','+Math.round(r.height);}};let pool=items.filter(e=>!before.has(key(e)));if(pool.length===0)pool=items;const hit=pool.find(e=>(e.innerText||'').includes({want}));if(!hit)return JSON.stringify({{found:false}});hit.click();return JSON.stringify({{found:true}});}})()",
+        before = serde_json::json!(before.iter().collect::<Vec<_>>()).to_string(),
+        want = serde_json::json!(want).to_string(),
+    );
+    ctx.eval(&main)
+        .map(|v| {
+            v.get("found")
+                .and_then(|f| f.as_bool())
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
+}
+
+/// Aktifkan item resolusi di submenu unduh: utamakan klik
+/// DOM (lihat dom_click_fresh_menu_item); true bila item
+/// ketemu dan diklik.
+fn activate_resolution(ctx: &Ctx, before: &HashSet<String>, want_res: &str) -> bool {
+    if dom_click_fresh_menu_item(ctx, before, want_res) {
+        return true;
+    }
+    if want_res != "Ukuran asli" {
+        return dom_click_fresh_menu_item(ctx, before, "Ukuran asli");
+    }
+    false
+}
+
 /// Tahap akhir jalur editor: submenu resolusi -> klik ->
 /// verifikasi berkas mendarat -> ganti nama hasil.
 fn finish_editor_download(
@@ -1666,9 +1705,12 @@ fn finish_editor_download(
         ctx.log("jalur editor: submenu resolusi tidak tampil");
         return false;
     };
-    if ctx
-        .click(rx, ry, &format!("resolusi {want_res} (editor)"), "flow_download_failed")
-        .is_err()
+    // Item resolusi UI baru hanya merespons klik DOM; klik
+    // mouse CDP jadi cadangan bila item tidak ketemu di DOM.
+    if !activate_resolution(ctx, sub_before, want_res)
+        && ctx
+            .click(rx, ry, &format!("resolusi {want_res} (editor)"), "flow_download_failed")
+            .is_err()
     {
         return false;
     }
@@ -2149,7 +2191,12 @@ fn generate_and_download(
                 dismiss_menu(ctx);
                 continue;
             };
-            if ctx.click(rx, ry, &format!("resolusi {want_res}"), "flow_download_failed").is_err() {
+            // Item resolusi UI baru hanya merespons klik DOM;
+            // klik mouse CDP jadi cadangan (lihat
+            // dom_click_fresh_menu_item).
+            if !activate_resolution(ctx, &sub_before, want_res)
+                && ctx.click(rx, ry, &format!("resolusi {want_res}"), "flow_download_failed").is_err()
+            {
                 continue;
             }
             ctx.log(&format!("resolusi diklik: {want_res} untuk kartu: {title}"));
