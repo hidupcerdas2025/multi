@@ -201,7 +201,7 @@ fn flush_log(app: &AppHandle, job: &Job, ctx: &Ctx) {
 // ============================================================
 const PRELUDE: &str = r#"
 const ctext=e=>{if(!e)return '';const a=(e.getAttribute('aria-label')||'').replace(/\\s+/g,' ').trim();if(a)return a;let t=(e.textContent||'').replace(/\s+/g,' ').trim();const glues=['play_circle','videocam','movie','image'];for(const g of glues){if(t.indexOf(g)===0&&t.length>g.length&&/[A-Z]/.test(t.charAt(g.length))){t=t.slice(g.length).trim();break;}}if(t)return t;return (e.innerText||'').replace(/\s+/g,' ').trim();};
-const pt=e=>{if(!e)return null;const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)return null;return {x:r.x+r.width/2,y:r.y+r.height/2};};
+const pt=e=>{if(!e)return null;const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)return null;const jx=(Math.random()*2-1)*0.32*(r.width/2);const jy=(Math.random()*2-1)*0.32*(r.height/2);return {x:r.x+r.width/2+jx,y:r.y+r.height/2+jy};};
 const byAria=p=>[...document.querySelectorAll('button')].find(e=>(e.getAttribute('aria-label')||'').includes(p));
 const radioByText=p=>[...document.querySelectorAll('button[role="radio"]')].find(e=>(e.innerText||'').includes(p));
 const radioChecked=p=>{const r=radioByText(p);return !!r&&r.getAttribute('aria-checked')==='true';};
@@ -277,6 +277,63 @@ pub fn run(app: &AppHandle, job: &mut Job) -> Result<(), String> {
     result
 }
 
+/// Penjaga zoom viewport Flow: bila lebar efektif halaman
+/// terlalu sempit (<1000px CSS, mis. jendela separuh layar
+/// zoom 70%), kecilkan zoom akun ini sampai lebar efektif
+/// ±1080px selama job, lalu pulihkan zoom setelan user saat
+/// job selesai (Drop). Layout sempit terbukti mematahkan
+/// pembacaan menu kartu/editor (Rojanzumas 2026-12-11,
+/// viewport ±800px; geometri ±1023px terbukti bekerja).
+/// Padanan aturan zoom Vids, kini untuk Flow atas keputusan
+/// user 2026-12-11.
+struct ZoomGuard {
+    app: AppHandle,
+    account_id: String,
+    restore: Option<f64>,
+}
+
+impl Drop for ZoomGuard {
+    fn drop(&mut self) {
+        if let Some(z) = self.restore {
+            crate::webview_manager::set_account_zoom(&self.app, &self.account_id, z);
+        }
+    }
+}
+
+fn ensure_flow_viewport(
+    ctx: &mut Ctx,
+    settings: &automation_store::AutomationSettings,
+) -> ZoomGuard {
+    let mut guard = ZoomGuard {
+        app: ctx.app.clone(),
+        account_id: ctx.account_id.clone(),
+        restore: None,
+    };
+    let read_width = |ctx: &mut Ctx| -> f64 {
+        ctx.eval("(()=>JSON.stringify(window.innerWidth||0))()")
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+    };
+    let width = read_width(ctx);
+    if width <= 0.0 || width >= 1000.0 {
+        return guard;
+    }
+    let current = settings.page_zoom.clamp(0.5, 1.5);
+    let needed = (current * width / 1080.0).clamp(0.4, current);
+    if needed >= current - 0.01 {
+        return guard;
+    }
+    crate::webview_manager::set_account_zoom(&ctx.app, &ctx.account_id, needed);
+    guard.restore = Some(current);
+    sleep_ms(700);
+    let after = read_width(ctx);
+    ctx.log(&format!(
+        "viewport sempit ({width:.0}px): zoom job dikecilkan {current:.2} -> {needed:.2}, lebar efektif kini {after:.0}px (dipulihkan sesudah job)"
+    ));
+    guard
+}
+
 fn run_steps(
     app: &AppHandle,
     job: &mut Job,
@@ -296,6 +353,9 @@ fn run_steps(
     set_stage(app, job, "flow_opening");
     jobs::open_account_on_main_thread(app, &job.account_id)?;
     sleep_ms(1200);
+    // Lebarkan layout efektif bila viewport sempit; zoom
+    // dipulihkan otomatis saat job selesai (Drop).
+    let _zoom_guard = ensure_flow_viewport(ctx, settings);
     guard_no_popup(ctx)?;
     guard_rights_dialog(ctx);
     guard_cookie_bar(ctx)?;
@@ -1614,7 +1674,7 @@ fn find_fresh_menu_item(
     want: &str,
 ) -> Option<(f64, f64)> {
     let main = format!(
-        "(()=>{{const before=new Set({before});const items=[...document.querySelectorAll('[role=\"menuitem\"]')];const key=e=>{{const r=e.getBoundingClientRect();return (e.innerText||'').trim()+'@'+Math.round(r.x)+','+Math.round(r.y)+','+Math.round(r.width)+','+Math.round(r.height);}};let pool=items.filter(e=>!before.has(key(e)));if(pool.length===0)pool=items;let hit=null;if({mode}==='exact'){{hit=pool.find(e=>(e.innerText||'').trim()==={want});}}else if({mode}==='want'){{hit=pool.find(e=>(e.innerText||'').includes({want}));}}else{{hit=pool.find(e=>{{const t=e.innerText||'';return /download/i.test(t)&&!/proyek|project/i.test(t);}});}}if(!hit)return {{found:false}};const p=(()=>{{const r=hit.getBoundingClientRect();return r.width>0&&r.height>0?{{x:r.x+r.width/2,y:r.y+r.height/2}}:null;}})();return p?{{found:true,...p}}:{{found:false}};}})()",
+        "(()=>{{const before=new Set({before});const items=[...document.querySelectorAll('[role=\"menuitem\"]')];const key=e=>{{const r=e.getBoundingClientRect();return (e.innerText||'').trim()+'@'+Math.round(r.x)+','+Math.round(r.y)+','+Math.round(r.width)+','+Math.round(r.height);}};let pool=items.filter(e=>!before.has(key(e)));if(pool.length===0)pool=items;let hit=null;if({mode}==='exact'){{hit=pool.find(e=>(e.innerText||'').trim()==={want});}}else if({mode}==='want'){{hit=pool.find(e=>(e.innerText||'').includes({want}));}}else{{hit=pool.find(e=>{{const t=e.innerText||'';return /download/i.test(t)&&!/proyek|project/i.test(t);}});}}if(!hit)return {{found:false}};const p=(()=>{{const r=hit.getBoundingClientRect();if(r.width<=0||r.height<=0)return null;const jx=(Math.random()*2-1)*0.32*(r.width/2);const jy=(Math.random()*2-1)*0.32*(r.height/2);return {{x:r.x+r.width/2+jx,y:r.y+r.height/2+jy}};}})();return p?{{found:true,...p}}:{{found:false}};}})()",
         before = serde_json::json!(before.iter().collect::<Vec<_>>()).to_string(),
         mode = serde_json::json!(mode).to_string(),
         want = serde_json::json!(want).to_string(),
