@@ -297,9 +297,11 @@ fn run_steps(
     jobs::open_account_on_main_thread(app, &job.account_id)?;
     sleep_ms(1200);
     guard_no_popup(ctx)?;
+    guard_rights_dialog(ctx);
     guard_cookie_bar(ctx)?;
     open_editor(ctx)?;
     guard_no_popup(ctx)?;
+    guard_rights_dialog(ctx);
     guard_cookie_bar(ctx)?;
     abort_if_warned(app, ctx, "sesudah editor terbuka")?;
 
@@ -500,6 +502,29 @@ fn guard_no_popup(ctx: &mut Ctx) -> Result<(), String> {
         }
         Some(t) => Err(popup_blocked_error(&t)),
     }
+}
+
+/// Penjaga dialog "Hak untuk menggunakan gambar ini": dialog
+/// persetujuan hak pakai yang muncul saat unggahan (terbukti
+/// live 2026-12-10 di Pitanvade — unggahan menggantung, aset
+/// tidak pernah muncul, job mati flow_upload_failed). Isinya
+/// atestasi hak atas konten yang diunggah; tombolnya "Saya
+/// setuju" / "I agree". Klik DOM (pelajaran UI baru: tombol
+/// daun tidak selalu merespons klik mouse sintetis). True
+/// bila dialog ditemukan dan diklik; pemanggil boleh
+/// mengabaikan hasilnya — dialog yang bandel akan ketahuan
+/// dari kegagalan tahap berikutnya seperti biasa.
+fn guard_rights_dialog(ctx: &mut Ctx) -> bool {
+    let finder = "(()=>{const t=document.body?(document.body.innerText||''):'';if(!t.includes('Hak untuk menggunakan gambar ini')&&!t.includes('Right to use this image'))return JSON.stringify({found:false});const b=[...document.querySelectorAll('button')].find(e=>{const r=e.getBoundingClientRect();const s=(e.textContent||'').trim();return r.width>0&&r.height>0&&(s==='Saya setuju'||s==='I agree');});if(!b)return JSON.stringify({found:false});b.click();return JSON.stringify({found:true});})()";
+    let clicked = ctx
+        .eval(finder)
+        .map(|v| v.get("found").and_then(|x| x.as_bool()) == Some(true))
+        .unwrap_or(false);
+    if clicked {
+        ctx.log("dialog hak pakai gambar terdeteksi - tombol persetujuan diklik");
+        sleep_ms(1200);
+    }
+    clicked
 }
 
 /// Penjaga bilah cookie: bilah persetujuan cookie Google
@@ -1176,7 +1201,15 @@ fn upload_one(ctx: &mut Ctx, name: &str, path: &str) -> Result<String, String> {
         "(()=>{{const now=pickerOptions();const byName=findOptionFor({name_json},now);if(byName&&ctext(byName).indexOf('Mengupload')<0)return {{found:true,src:optionSrc(byName),text:ctext(byName)}};const before={before_json};const fresh=now.find(e=>{{const s=optionSrc(e);return s&&before.indexOf(s)<0&&ctext(e).indexOf('Mengupload')<0;}});if(fresh)return {{found:true,src:optionSrc(fresh),text:ctext(fresh)}};return {{found:false}};}})()"
     ));
     let deadline = Instant::now() + Duration::from_secs(60);
+    let mut spin = 0u32;
     loop {
+        // Dialog hak pakai bisa muncul tepat sesudah berkas
+        // dikirim dan menahan kematangan aset (kasus Pitanvade
+        // 2026-12-10): periksa berkala selama menunggu.
+        spin += 1;
+        if spin % 3 == 1 {
+            guard_rights_dialog(ctx);
+        }
         if let Ok(v) = ctx.eval(&probe) {
             if v.get("found").and_then(|x| x.as_bool()) == Some(true) {
                 let src = v.get("src").and_then(|s| s.as_str()).unwrap_or("").to_string();
