@@ -1843,28 +1843,44 @@ fn download_via_editor(
     };
     let dir_before = dir_snapshot(dl_dir);
     if kind == "menu" {
-        let menu_before = menu_keys(ctx);
-        if ctx.click(px, py, "Opsi lainnya (editor)", "flow_download_failed").is_err() {
-            return false;
-        }
-        let mut item = None;
-        for _ in 0..10 {
-            item = find_fresh_menu_item(ctx, &menu_before, "want", "Download media");
-            if item.is_some() {
-                break;
+        // Menu editor pada viewport sempit kadang tidak terbuka
+        // pada klik pertama atau itemnya terlambat tampil
+        // (kasus Rojanzumas 2026-12-11: item tidak tampil pada
+        // dua percobaan job, jendela separuh layar zoom 70%):
+        // ulangi klik titik tiga dengan verifikasi, maks 3x,
+        // meniru pola ensure_picker_open.
+        for attempt in 1..=3 {
+            let menu_before = menu_keys(ctx);
+            if ctx.click(px, py, "Opsi lainnya (editor)", "flow_download_failed").is_err() {
+                return false;
             }
-            sleep_ms(400);
-        }
-        let Some((ix, iy)) = item else {
+            let mut item = None;
+            for _ in 0..10 {
+                item = find_fresh_menu_item(ctx, &menu_before, "want", "Download media");
+                if item.is_some() {
+                    break;
+                }
+                sleep_ms(400);
+            }
+            if let Some((ix, iy)) = item {
+                let sub_before = menu_keys(ctx);
+                // Item daun UI baru: utamakan klik DOM (pelajaran
+                // item resolusi 2026-12-10), klik CDP cadangan.
+                if !dom_click_fresh_menu_item(ctx, &menu_before, "Download media")
+                    && ctx.click(ix, iy, "Download media (editor)", "flow_download_failed").is_err()
+                {
+                    return false;
+                }
+                return finish_editor_download(ctx, job, want_res, dl_dir, &dir_before, &sub_before, ordinal);
+            }
+            ctx.log(&format!(
+                "jalur editor: item Download media belum tampil sesudah klik ke-{attempt} - ulangi"
+            ));
             dismiss_menu(ctx);
-            ctx.log("jalur editor: item Download media tidak tampil");
-            return false;
-        };
-        let sub_before = menu_keys(ctx);
-        if ctx.click(ix, iy, "Download media (editor)", "flow_download_failed").is_err() {
-            return false;
+            sleep_ms(800);
         }
-        return finish_editor_download(ctx, job, want_res, dl_dir, &dir_before, &sub_before, ordinal);
+        ctx.log("jalur editor: item Download media tidak tampil");
+        return false;
     }
     let sub_before = menu_keys(ctx);
     if ctx.click(px, py, "Download media (editor)", "flow_download_failed").is_err() {
