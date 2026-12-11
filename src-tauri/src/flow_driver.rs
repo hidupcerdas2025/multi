@@ -1752,6 +1752,22 @@ fn poll_resolution(
     want_res: &str,
 ) -> Option<(f64, f64)> {
     for _ in 0..17 {
+        // Penjaga kartu salah: submenu unduh GAMBAR berisi
+        // resolusi 1K/2K tanpa penanda video. Itu berarti menu
+        // yang terbuka milik aset gambar, bukan hasil video
+        // (kasus user 2026-12-11: percobaan pertama mengunduh
+        // gambar). Batalkan sebelum klik apa pun.
+        let fresh: Vec<String> = menu_keys(ctx).difference(before).cloned().collect();
+        let ada_gambar = fresh.iter().any(|t| t.contains("1K") || t.contains("2K"));
+        let ada_video = fresh.iter().any(|t| {
+            ["270p", "360p", "720p", "1080p", "4K", "Ukuran asli", "GIF"]
+                .iter()
+                .any(|m| t.contains(m))
+        });
+        if ada_gambar && !ada_video {
+            ctx.log("submenu unduh gambar (1K/2K) terdeteksi - menu kartu salah, percobaan dibatalkan");
+            return None;
+        }
         let hit = find_fresh_menu_item(ctx, before, "want", want_res).or_else(|| {
             if want_res != "Ukuran asli" {
                 find_fresh_menu_item(ctx, before, "want", "Ukuran asli")
@@ -1765,6 +1781,14 @@ fn poll_resolution(
         sleep_ms(400);
     }
     None
+}
+
+/// Berkas hasil yang sah untuk job video. Unduhan gambar
+/// (.jpg/.png) yang mendarat berarti menu kartu salah;
+/// jangan dihitung selesai dan jangan diganti nama.
+fn is_video_file(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.ends_with(".mp4") || n.ends_with(".mov") || n.ends_with(".webm")
 }
 
 /// Klik DOM pada item menu yang baru muncul (padanan
@@ -1833,12 +1857,18 @@ fn finish_editor_download(
     }
     ctx.log(&format!("jalur editor: resolusi diklik: {want_res}"));
     match wait_new_file(dl_dir, dir_before, 90) {
-        Some(name) => {
+        Some(name) if is_video_file(&name) => {
             ctx.log(&format!(
                 "unduhan (jalur editor) terverifikasi di folder hasil: {name}"
             ));
             rename_result(ctx, dl_dir, &name, job, ordinal);
             true
+        }
+        Some(name) => {
+            ctx.log(&format!(
+                "PERINGATAN jalur editor: yang mendarat bukan video ({name}) - menu kartu salah, tidak dihitung selesai"
+            ));
+            false
         }
         None => {
             ctx.log(
@@ -2095,6 +2125,7 @@ fn generate_and_download(
     let want_count = params.count as usize;
     let mut downloaded: HashSet<String> = HashSet::new();
     let mut attempts: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut reloaded_once = false;
     let mut quiet_polls = 0u32;
     let mut eval_start: Option<Instant> = None;
     let mut saw_any_target = false;
@@ -2229,6 +2260,36 @@ fn generate_and_download(
             let n = attempts.get(&title).copied().unwrap_or(0) + 1;
             attempts.insert(title.clone(), n);
             ctx.log(&format!("buka menu kartu: {title} (percobaan unduh ke-{n})"));
+            // Percobaan kedua: muat ulang halaman dulu. Kartu
+            // hasil kadang tampil blank/hitam tanpa tombol menu
+            // (kasus user 2026-12-11; reload manual memulihkan
+            // render dan percobaan ke-2 berhasil). Titik kartu
+            // dipindai ulang sesudah reload karena tata letak
+            // bisa bergeser.
+            let mut target_owned = target.clone();
+            if n >= 2 && !reloaded_once {
+                reloaded_once = true;
+                ctx.log("percobaan unduh ke-2: memuat ulang halaman agar galeri ter-render segar");
+                let _ = ctx.eval("(()=>{location.reload();return JSON.stringify({ok:true});})()");
+                sleep_ms(4500);
+                let _ = guard_no_popup(ctx);
+                let _ = guard_cookie_bar(ctx);
+                if let Some(list) = ctx
+                    .eval(&script(
+                        "(()=>{const cards=mediaCards();return {cards:cards.map(c=>({title:c.title,opt:pt(c.opt),btn:pt(c.btn),tile:pt(c.tile)}))};})()",
+                    ))
+                    .ok()
+                    .and_then(|v| v.get("cards").and_then(|c| c.as_array()).cloned())
+                {
+                    if let Some(c) = list
+                        .iter()
+                        .find(|c| c.get("title").and_then(|x| x.as_str()) == Some(title.as_str()))
+                    {
+                        target_owned = c.clone();
+                    }
+                }
+            }
+            let target = &target_owned;
             let mut opt_point = target_point(target, "opt");
             // Paksa kartu jadi pratinjau dulu; pakai menu milik
             // pratinjau bila pratinjau benar menampilkan kartu ini.
@@ -2335,10 +2396,15 @@ fn generate_and_download(
             ctx.log(&format!("resolusi diklik: {want_res} untuk kartu: {title}"));
             // Verifikasi berkas benar-benar mendarat.
             match wait_new_file(&dl_dir, &dir_before, 90) {
-                Some(name) => {
+                Some(name) if is_video_file(&name) => {
                     downloaded.insert(title.clone());
                     ctx.log(&format!("unduhan terverifikasi di folder hasil: {name}"));
                     rename_result(ctx, &dl_dir, &name, job, downloaded.len());
+                }
+                Some(name) => {
+                    ctx.log(&format!(
+                        "PERINGATAN: yang mendarat bukan video ({name}) untuk {title} - menu kartu salah, tidak dihitung selesai"
+                    ));
                 }
                 None => {
                     ctx.log(&format!(
