@@ -65,16 +65,31 @@ def akun_flow():
     return {a["name"]: a["id"] for a in items if "flow.google" in (a.get("url") or "")}
 
 def segmen_di(folder):
+    # Satu subfolder = satu job. Ada gambar + prompt.txt =
+    # assets_to_video. Hanya prompt.txt = text_to_video.
+    # Baris pertama prompt boleh berisi direktif mode, mis.
+    # /mode:text_to_image (atau text_to_video / image_to_image);
+    # baris itu tidak ikut terkirim sebagai prompt.
     hasil = []
     for nama in sorted(os.listdir(folder)):
         d = os.path.join(folder, nama)
         if not os.path.isdir(d):
             continue
         berkas = sorted(os.listdir(d))
+        if "prompt.txt" not in berkas:
+            continue
         gambar = [b for b in berkas if b.lower().endswith((".jpg", ".jpeg", ".png"))]
-        if gambar and "prompt.txt" in berkas:
-            hasil.append((nama, d, gambar))
+        hasil.append((nama, d, gambar))
     return hasil
+
+def baca_prompt(d, gambar):
+    teks = open(os.path.join(d, "prompt.txt"), encoding="utf-8").read().strip()
+    mode = "assets_to_video" if gambar else "text_to_video"
+    baris = teks.splitlines()
+    if baris and baris[0].strip().lower().startswith("/mode:"):
+        mode = baris[0].strip()[6:].strip().lower()
+        teks = "\n".join(baris[1:]).strip()
+    return mode, teks
 
 def baca_selesai():
     if not os.path.exists(SELESAI):
@@ -86,26 +101,29 @@ def catat_selesai(nama):
         f.write(nama + "\n")
 
 def jalankan_satu(folder, d, gambar, akun_nama, akun_id):
-    prompt = open(os.path.join(d, "prompt.txt"), encoding="utf-8").read().strip()
+    mode, prompt = baca_prompt(d, gambar)
     files = []
     for g in gambar:
         with open(os.path.join(d, g), "rb") as fh:
             files.append({"name": g, "data_base64": base64.b64encode(fh.read()).decode()})
     payload = {
         "account_id": akun_id,
-        "mode": "assets_to_video",
-        "model": MODEL,
+        "mode": mode,
         "aspect_ratio": RASIO,
-        "resolution": RESOLUSI,
-        "duration": DURASI,
         "count": 1,
         "prompt": prompt,
         "files": files,
         "result_name": folder,
     }
+    if "video" in mode:
+        payload["model"] = MODEL
+        payload["resolution"] = RESOLUSI
+        payload["duration"] = DURASI
+    # Mode gambar: model/resolusi unduhan mengikuti default
+    # panel Otomasi AI (model gambar, mis. Nano Banana 3).
     job = req("POST", "/jobs", payload)
     jid = job.get("job_id") or job.get("id")
-    print(time.strftime("[%H:%M:%S]"), folder, "@", akun_nama, "terkirim (%d berkas)" % len(files), flush=True)
+    print(time.strftime("[%H:%M:%S]"), folder, "@", akun_nama, mode, "terkirim (%d berkas)" % len(files), flush=True)
     batas = time.time() + 25 * 60
     tahap_terakhir = None
     while time.time() < batas:
