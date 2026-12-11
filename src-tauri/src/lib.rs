@@ -48,10 +48,9 @@ async fn open_google_flow(
     // Pastikan pengguna benar-benar memiliki lisensi yang sah 
     // sebelum mesin Rust mengizinkan browser WebView terbuka!
     // ==============================================================
-    // Gerbang memakai state yang LOLOS pemeriksaan lokal (status
-    // terisi, belum kedaluwarsa, validasi terakhir masih segar) —
-    // bukan sekadar berkas state ada.
-    let has_license = license_store::current_valid_state(app.clone()).is_some();
+    let has_license = license_store::get_license_state(app.clone())
+        .unwrap_or(None)
+        .is_some();
         
     if !has_license {
         return Err("Akses ditolak: Anda tidak memiliki lisensi yang valid. Silakan beli atau aktivasi lisensi Anda terlebih dahulu.".to_string());
@@ -217,21 +216,6 @@ pub fn run() {
         .setup(|app| {
             api_server::start(app.handle().clone());
             crate::jobs::start_worker(app.handle().clone());
-            // Validasi ulang berkala tiap 6 jam selama aplikasi
-            // berjalan: menutup celah lisensi/trial yang
-            // diperpanjang dengan tidak pernah menutup aplikasi.
-            // Hasil tidak valid menghapus state (perilaku
-            // validate_license); kegagalan jaringan diabaikan —
-            // gerbang kesegaran 48 jam di license_store yang
-            // menjadi penegaknya.
-            let license_handle = app.handle().clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
-                let h = license_handle.clone();
-                let _ = tauri::async_runtime::block_on(
-                    license_store::validate_license(h),
-                );
-            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -262,6 +246,8 @@ pub fn run() {
             automation_store::get_vids_usage_list,
             automation_store::save_batch_script,
             automation_store::save_vids_batch_script,
+            automation_store::save_batch_flow_script,
+            automation_store::save_batch_flow_launcher,
             service_store::load_services, // <--- Tambahkan baris ini
             service_store::save_services  // <--- Tambahkan baris ini
         ])

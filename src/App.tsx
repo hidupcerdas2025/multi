@@ -1629,7 +1629,7 @@ const AUTO_LABEL_STYLE = {
   marginTop: "12px",
 }
 
-function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript, vidsScriptSaved, onDownloadVidsScript }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void; vidsScriptSaved: boolean; onDownloadVidsScript: () => void }) {
+function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript, vidsScriptSaved, onDownloadVidsScript, pyScriptSaved, onDownloadPyScript, batSaved, onDownloadBat }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void; vidsScriptSaved: boolean; onDownloadVidsScript: () => void; pyScriptSaved: boolean; onDownloadPyScript: () => void; batSaved: boolean; onDownloadBat: () => void }) {
   return (
     <>
       <section>
@@ -1702,6 +1702,23 @@ function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript, vidsScript
         <p>Menjalankannya sama persis, dari PowerShell di folder skrip itu:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchVids.ps1 -TestOnly"}</pre>
         <p><code>-TestOnly</code> hanya mengirim folder pertama — pakai untuk uji pertama. Pilihan lain: <code>-PilihFolder "Segmen_01"</code>, <code>-Durasi 15</code>, <code>-Rasio "16:9"</code>, <code>-Resolusi "1080p"</code> (1080p hanya akun Pro), <code>-Akun "NamaAkun"</code> untuk akun Vids tertentu (bawaan: dipilihkan otomatis).</p>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">SKRIP BATCH PYTHON SIAP PAKAI</div>
+        <p>Alternatif tanpa agen AI dan tanpa PowerShell: satu berkas Python, satu perintah, dipakai terus-terusan. Unduh kedua berkas ini ke folder yang sama (misalnya <code>D:\\batch-flow</code>):</p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={onDownloadPyScript}>{pyScriptSaved ? "Tersimpan!" : "Unduh batch-flow.py"}</button>
+          <button className="primary" onClick={onDownloadBat}>{batSaved ? "Tersimpan!" : "Unduh JALANKAN.bat"}</button>
+        </div>
+        <p>Persiapan sekali saja — buka <code>batch-flow.py</code> dengan Notepad, isi blok <b>SETELAN</b> di bagian paling atas:</p>
+        <ul>
+          <li><code>TOKEN</code> — token API Anda: panel Otomasi AI, bagian Koneksi API, tombol Salin. Rahasia; sesudah terisi berkas ini jangan dibagikan.</li>
+          <li><code>FOLDER_BAHAN</code> — folder berisi subfolder segmen (gambar 01/02/03 + <code>prompt.txt</code>), misalnya <code>D:\\batch-video\\STORYBOARD</code>.</li>
+          <li><code>FOLDER_HASIL</code> — folder tujuan video jadi; samakan dengan Folder Hasil di panel Otomasi AI.</li>
+          <li><code>AKUN_ROTASI</code> — nama akun Flow <b>persis seperti nama akun yang Anda tambahkan di aplikasi</b>, dipakai bergiliran satu job per akun. Beri tanda <code>#</code> di depan nama untuk melewati akun (misalnya sedang karantina); hapus <code>#</code> untuk memakainya lagi.</li>
+        </ul>
+        <p>Sesudah itu setiap kali jalan cukup <b>klik dua kali <code>JALANKAN.bat</code></b> (perlu Python 3 terpasang). Skrip membaca semua segmen di folder bahan, menjalankan job bergiliran antar akun (Omni 1.2 Flash, 720p, 8 detik), melewati akun yang kehabisan kredit secara otomatis, mencatat segmen yang sudah selesai agar jalan berikutnya hanya memproses bahan baru, dan berhenti sendiri bila dua kegagalan berturut-turut atau ada satu peringatan akun. Syarat saat jalan sama: jendela aplikasi terlihat, layar menyala, PC tidak tidur.</p>
       </section>
 
       <section>
@@ -1789,7 +1806,7 @@ function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript, vidsScript
   )
 }
 
-function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript, vidsScriptSaved, onDownloadVidsScript }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void; vidsScriptSaved: boolean; onDownloadVidsScript: () => void }) {
+function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript, vidsScriptSaved, onDownloadVidsScript, pyScriptSaved, onDownloadPyScript, batSaved, onDownloadBat }: { copied: boolean; onCopy: () => void; scriptSaved: boolean; onDownloadScript: () => void; vidsScriptSaved: boolean; onDownloadVidsScript: () => void; pyScriptSaved: boolean; onDownloadPyScript: () => void; batSaved: boolean; onDownloadBat: () => void }) {
   return (
     <>
       <section>
@@ -1862,6 +1879,23 @@ function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript, vidsScript
         <p>Running it is exactly the same, from PowerShell in that script's folder:</p>
         <pre className="guide-pre">{"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass\n.\\Kirim-BatchVids.ps1 -TestOnly"}</pre>
         <p><code>-TestOnly</code> sends only the first folder — use it for your first test. Other options: <code>-PilihFolder "Segmen_01"</code>, <code>-Durasi 15</code>, <code>-Rasio "16:9"</code>, <code>-Resolusi "1080p"</code> (1080p is Pro accounts only), <code>-Akun "AccountName"</code> for a specific Vids account (default: picked automatically).</p>
+      </section>
+
+      <section>
+        <div className="eyebrow panel-title">READY-TO-RUN PYTHON BATCH SCRIPT</div>
+        <p>An alternative with no AI agent and no PowerShell: one Python file, one command, reused over and over. Download both files into the same folder (for example <code>D:\\batch-flow</code>):</p>
+        <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+          <button className="primary" onClick={onDownloadPyScript}>{pyScriptSaved ? "Saved!" : "Download batch-flow.py"}</button>
+          <button className="primary" onClick={onDownloadBat}>{batSaved ? "Saved!" : "Download JALANKAN.bat"}</button>
+        </div>
+        <p>One-time setup — open <code>batch-flow.py</code> in Notepad and fill in the <b>SETELAN</b> (settings) block at the very top:</p>
+        <ul>
+          <li><code>TOKEN</code> — your API token: AI Automation panel, API Connection section, Copy button. It is a secret; once filled in, do not share the file.</li>
+          <li><code>FOLDER_BAHAN</code> — the folder holding segment subfolders (images 01/02/03 + <code>prompt.txt</code>), for example <code>D:\\batch-video\\STORYBOARD</code>.</li>
+          <li><code>FOLDER_HASIL</code> — the destination folder for finished videos; match it to the Results Folder in the AI Automation panel.</li>
+          <li><code>AKUN_ROTASI</code> — Flow account names <b>exactly as you added them in the app</b>, used in rotation one job per account. Put a <code>#</code> in front of a name to skip that account (for example while quarantined); remove the <code>#</code> to use it again.</li>
+        </ul>
+        <p>After that, each run is just a <b>double-click on <code>JALANKAN.bat</code></b> (Python 3 must be installed). The script reads every segment in the materials folder, runs jobs rotating across accounts (Omni 1.2 Flash, 720p, 8 seconds), automatically skips accounts that run out of credits, records finished segments so the next run only processes new materials, and stops by itself after two consecutive failures or a single account warning. The running conditions are the same: app window visible, screen on, PC awake.</p>
       </section>
 
       <section>
@@ -1970,6 +2004,30 @@ function GuidePage() {
   }
   const [scriptSaved, setScriptSaved] = useState(false)
   const [vidsScriptSaved, setVidsScriptSaved] = useState(false)
+  const [pyScriptSaved, setPyScriptSaved] = useState(false)
+  const [batSaved, setBatSaved] = useState(false)
+  const downloadPyScript = async () => {
+    try {
+      const path = await saveFileDialog({ defaultPath: "batch-flow.py", filters: [{ name: "Python Script", extensions: ["py"] }] })
+      if (!path) return
+      await invoke("save_batch_flow_script", { path })
+      setPyScriptSaved(true)
+      setTimeout(() => setPyScriptSaved(false), 2500)
+    } catch {
+      setPyScriptSaved(false)
+    }
+  }
+  const downloadBat = async () => {
+    try {
+      const path = await saveFileDialog({ defaultPath: "JALANKAN.bat", filters: [{ name: "Batch File", extensions: ["bat"] }] })
+      if (!path) return
+      await invoke("save_batch_flow_launcher", { path })
+      setBatSaved(true)
+      setTimeout(() => setBatSaved(false), 2500)
+    } catch {
+      setBatSaved(false)
+    }
+  }
   const downloadVidsScript = async () => {
     try {
       const path = await saveFileDialog({ defaultPath: "Kirim-BatchVids.ps1", filters: [{ name: "PowerShell Script", extensions: ["ps1"] }] })
@@ -2001,7 +2059,7 @@ function GuidePage() {
           <button className={en ? "primary" : undefined} onClick={() => switchLang("en")}>English</button>
         </div>
       </section>
-      {en ? <GuideBodyEn copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} vidsScriptSaved={vidsScriptSaved} onDownloadVidsScript={downloadVidsScript} /> : <GuideBodyId copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} vidsScriptSaved={vidsScriptSaved} onDownloadVidsScript={downloadVidsScript} />}
+      {en ? <GuideBodyEn copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} vidsScriptSaved={vidsScriptSaved} onDownloadVidsScript={downloadVidsScript} pyScriptSaved={pyScriptSaved} onDownloadPyScript={downloadPyScript} batSaved={batSaved} onDownloadBat={downloadBat} /> : <GuideBodyId copied={copied} onCopy={copyInstructions} scriptSaved={scriptSaved} onDownloadScript={downloadScript} vidsScriptSaved={vidsScriptSaved} onDownloadVidsScript={downloadVidsScript} pyScriptSaved={pyScriptSaved} onDownloadPyScript={downloadPyScript} batSaved={batSaved} onDownloadBat={downloadBat} />}
     </div>
   )
 }
