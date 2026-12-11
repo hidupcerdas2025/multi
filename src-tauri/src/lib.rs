@@ -246,6 +246,8 @@ pub fn run() {
             automation_store::get_vids_usage_list,
             automation_store::save_batch_script,
             automation_store::save_vids_batch_script,
+            automation_store::save_batch_flow_script,
+            automation_store::save_batch_flow_launcher,
             service_store::load_services, // <--- Tambahkan baris ini
             service_store::save_services  // <--- Tambahkan baris ini
         ])

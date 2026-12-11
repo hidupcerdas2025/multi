@@ -770,3 +770,21 @@ pub fn save_batch_script(path: String) -> Result<(), String> {
 pub fn save_vids_batch_script(path: String) -> Result<(), String> {
     std::fs::write(&path, include_str!("batch_vids_script.ps1")).map_err(|e| e.to_string())
 }
+
+/// Skrip batch Python siap pakai (batch-flow.py), tertanam di
+/// aplikasi supaya pembeli bisa mengunduhnya dari halaman
+/// Panduan. Satu berkas, satu perintah, dipakai terus-terusan:
+/// pembeli mengisi blok SETELAN sekali (token, folder bahan,
+/// folder hasil, nama akun rotasi persis seperti di aplikasi),
+/// lalu menjalankannya; rotasi akun, lewati akun kehabisan
+/// kredit, resume segmen selesai, dan aturan berhenti tertanam.
+#[tauri::command]
+pub fn save_batch_flow_script(path: String) -> Result<(), String> {
+    std::fs::write(&path, include_str!("batch_flow_script.py")).map_err(|e| e.to_string())
+}
+
+/// Peluncur klik-dua-kali (JALANKAN.bat) pasangan batch-flow.py.
+#[tauri::command]
+pub fn save_batch_flow_launcher(path: String) -> Result<(), String> {
+    std::fs::write(&path, include_str!("batch_flow_launcher.bat")).map_err(|e| e.to_string())
+}
