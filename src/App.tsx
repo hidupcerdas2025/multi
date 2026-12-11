@@ -1711,6 +1711,7 @@ function GuideBodyId({ copied, onCopy, scriptSaved, onDownloadScript, vidsScript
           <button className="primary" onClick={onDownloadPyScript}>{pyScriptSaved ? "Tersimpan!" : "Unduh batch-flow.py"}</button>
           <button className="primary" onClick={onDownloadBat}>{batSaved ? "Tersimpan!" : "Unduh JALANKAN.bat"}</button>
         </div>
+        <p><b>Syarat di PC:</b> AkariuMulti terpasang dengan lisensi berbayar aktif (Otomasi AI terbuka), akun Flow sudah ditambahkan + login + berstatus Ready, dan <b>Python 3</b> terpasang (gratis dari python.org; saat memasang centang "Add python.exe to PATH"). Node.js tidak perlu. Skrip berjalan lokal di PC yang sama dengan aplikasi, jadi Akses Jarak Jauh/Tailscale tidak diperlukan.</p>
         <p>Persiapan sekali saja — buka <code>batch-flow.py</code> dengan Notepad, isi blok <b>SETELAN</b> di bagian paling atas:</p>
         <ul>
           <li><code>TOKEN</code> — token API Anda: panel Otomasi AI, bagian Koneksi API, tombol Salin. Rahasia; sesudah terisi berkas ini jangan dibagikan.</li>
@@ -1889,6 +1890,7 @@ function GuideBodyEn({ copied, onCopy, scriptSaved, onDownloadScript, vidsScript
           <button className="primary" onClick={onDownloadPyScript}>{pyScriptSaved ? "Saved!" : "Download batch-flow.py"}</button>
           <button className="primary" onClick={onDownloadBat}>{batSaved ? "Saved!" : "Download JALANKAN.bat"}</button>
         </div>
+        <p><b>PC requirements:</b> AkariuMulti installed with an active paid license (AI Automation unlocked), Flow accounts added + logged in + Ready, and <b>Python 3</b> installed (free from python.org; tick "Add python.exe to PATH" while installing). Node.js is not needed. The script runs locally on the same PC as the app, so Remote Access/Tailscale is not required.</p>
         <p>One-time setup — open <code>batch-flow.py</code> in Notepad and fill in the <b>SETELAN</b> (settings) block at the very top:</p>
         <ul>
           <li><code>TOKEN</code> — your API token: AI Automation panel, API Connection section, Copy button. It is a secret; once filled in, do not share the file.</li>
