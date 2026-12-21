@@ -639,63 +639,82 @@ fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
     // Homepage Flow baru (2026-12-21) juga punya kotak prompt,
     // tetapi chip setelannya 0x0, jadi textbox saja tidak cukup
     // sebagai bukti editor (job mati flow_settings_failed).
+    // Halaman bisa lama termuat di PC lemah, jadi langkah masuk
+    // project diulang dalam satu loop sabar, bukan sekali coba:
+    // percobaan pertama di Jumonasmen gagal karena tab Project
+    // dicari sebelum homepage selesai render.
     let has_editor = bool_script(
         "location.pathname.startsWith('/project/')&&!!pt(byAria('Pemicu setelan'))",
     );
-    if ctx.wait_for(&has_editor, 15, 800) {
-        ctx.log("editor proyek sudah terbuka");
-        return Ok(());
-    }
-    // Tur sambutan homepage baru: tombol Skip menutupnya.
-    let skip = ctx
-        .eval(&script(
+    let find_btn = |ctx: &mut Ctx, js: &str| -> serde_json::Value {
+        ctx.eval(&script(js))
+            .unwrap_or(serde_json::Value::Null)
+    };
+    for attempt in 0..30 {
+        if ctx
+            .eval(&has_editor)
+            .map(|v| v.as_bool() == Some(true))
+            .unwrap_or(false)
+        {
+            ctx.log("editor proyek terbuka");
+            return Ok(());
+        }
+        // Tur sambutan homepage baru: tombol Skip menutupnya.
+        let skip = find_btn(
+            ctx,
             "(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').trim()==='Skip');return pt(b)?{found:true,...pt(b)}:{found:false};})()",
-        ))
-        .unwrap_or(serde_json::Value::Null);
-    if point(&skip).is_some() {
-        ctx.click_pt(&skip, "Skip tur sambutan Flow", "flow_page_load_failed")?;
-        sleep_ms(900);
-    }
-    // Homepage baru: tab Project lalu tombol Project baru.
-    let tab = ctx
-        .eval(&script(
-            "(()=>{const b=[...document.querySelectorAll('button')].find(e=>{const t=(e.innerText||'').replace(/\\s+/g,' ').trim();return t==='Project'||t.endsWith(' Project');});return pt(b)?{found:true,...pt(b)}:{found:false};})()",
-        ))
-        .unwrap_or(serde_json::Value::Null);
-    if point(&tab).is_some() {
-        ctx.click_pt(&tab, "tab Project homepage Flow", "flow_page_load_failed")?;
-        sleep_ms(1400);
-        let baru = ctx
-            .eval(&script(
-                "(()=>{const b=[...document.querySelectorAll('button')].find(e=>{const t=(e.innerText||'').replace(/\\s+/g,' ').trim();return t.endsWith('Project baru')||t.endsWith('New project');});return pt(b)?{found:true,...pt(b)}:{found:false};})()",
-            ))
-            .unwrap_or(serde_json::Value::Null);
+        );
+        if point(&skip).is_some() {
+            ctx.click_pt(&skip, "Skip tur sambutan Flow", "flow_page_load_failed")?;
+            sleep_ms(900);
+            continue;
+        }
+        // Tombol Project baru (tab Project sudah aktif).
+        let baru = find_btn(
+            ctx,
+            "(()=>{const b=[...document.querySelectorAll('button')].find(e=>{const t=(e.innerText||'').replace(/\\s+/g,' ').trim();return t.endsWith('Project baru')||t.endsWith('New project');});return pt(b)?{found:true,...pt(b)}:{found:false};})()",
+        );
         if point(&baru).is_some() {
             ctx.click_pt(&baru, "Project baru", "flow_page_load_failed")?;
-            if ctx.wait_for(&has_editor, 30, 800) {
-                ctx.log("editor terbuka (project baru dari homepage)");
-                return Ok(());
-            }
+            sleep_ms(2500);
+            continue;
         }
-    }
-    let card = ctx
-        .eval(&script(
-            "(()=>{const a=document.querySelector('a[href^=\"/project/\"]');return pt(a)?{found:true,...pt(a)}:{found:false};})()",
-        ))
-        .map_err(|e| format!("flow_page_load_failed: {e}"))?;
-    if point(&card).is_some() {
-        ctx.click_pt(&card, "kartu proyek pertama", "flow_page_load_failed")?;
-    } else {
-        let create = ctx
-            .eval(&script(
-                "(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').includes('Create with Google Flow'));return pt(b)?{found:true,...pt(b)}:{found:false};})()",
-            ))
-            .map_err(|e| format!("flow_page_load_failed: {e}"))?;
-        ctx.click_pt(&create, "Create with Google Flow", "flow_page_load_failed")?;
-    }
-    if ctx.wait_for(&has_editor, 30, 800) {
-        ctx.log("editor terbuka");
-        return Ok(());
+        // Tab Project di homepage baru.
+        let tab = find_btn(
+            ctx,
+            "(()=>{const b=[...document.querySelectorAll('button')].find(e=>{const t=(e.innerText||'').replace(/\\s+/g,' ').trim();return t==='Project'||t.endsWith(' Project');});return pt(b)?{found:true,...pt(b)}:{found:false};})()",
+        );
+        if point(&tab).is_some() {
+            ctx.click_pt(&tab, "tab Project homepage Flow", "flow_page_load_failed")?;
+            sleep_ms(1600);
+            continue;
+        }
+        // Cadangan lama: kartu proyek / Create with Google Flow.
+        let card = find_btn(
+            ctx,
+            "(()=>{const a=[...document.querySelectorAll('a[href^=\"/project/\"]')].find(e=>pt(e));return pt(a)?{found:true,...pt(a)}:{found:false};})()",
+        );
+        if point(&card).is_some() && attempt >= 6 {
+            ctx.click_pt(&card, "kartu proyek pertama", "flow_page_load_failed")?;
+            sleep_ms(2500);
+            continue;
+        }
+        let create = find_btn(
+            ctx,
+            "(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').includes('Create with Google Flow'));return pt(b)?{found:true,...pt(b)}:{found:false};})()",
+        );
+        if point(&create).is_some() && attempt >= 6 {
+            ctx.click_pt(&create, "Create with Google Flow", "flow_page_load_failed")?;
+            sleep_ms(2500);
+            continue;
+        }
+        if attempt % 5 == 4 {
+            let where_now = ctx
+                .eval("(()=>JSON.stringify({href:location.href,ready:document.readyState}))()")
+                .unwrap_or(serde_json::Value::Null);
+            ctx.log(&format!("menunggu editor proyek: {where_now}"));
+        }
+        sleep_ms(2000);
     }
     Err("flow_page_load_failed: editor proyek tidak terbuka (akun belum login Google/Flow?)".to_string())
 }
