@@ -644,8 +644,9 @@ fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
     // percobaan pertama di Jumonasmen gagal karena tab Project
     // dicari sebelum homepage selesai render.
     let has_editor = bool_script(
-        "location.pathname.startsWith('/project/')&&!!pt(byAria('Pemicu setelan'))",
+        "location.pathname.startsWith('/project/')&&(!!pt(byAria('Pemicu setelan'))||!!pt(byAria('Tambahkan bahan')))",
     );
+    let in_project = bool_script("location.pathname.startsWith('/project/')");
     let find_btn = |ctx: &mut Ctx, js: &str| -> serde_json::Value {
         ctx.eval(&script(js))
             .unwrap_or(serde_json::Value::Null)
@@ -658,6 +659,21 @@ fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
         {
             ctx.log("editor proyek terbuka");
             return Ok(());
+        }
+        // Sudah di dalam project tetapi editor belum render:
+        // tunggu saja, JANGAN klik apa pun. Cadangan kartu proyek
+        // di panel kiri (Koleksi/Alat) pernah terklik berulang
+        // dan justru menunda render editor (Qihanreyus 21 Des).
+        if ctx
+            .eval(&in_project)
+            .map(|v| v.as_bool() == Some(true))
+            .unwrap_or(false)
+        {
+            if attempt % 5 == 4 {
+                ctx.log("di dalam project, menunggu editor render");
+            }
+            sleep_ms(2000);
+            continue;
         }
         // Tur sambutan homepage baru: tombol Skip menutupnya.
         let skip = find_btn(
@@ -750,11 +766,20 @@ fn open_settings(ctx: &mut Ctx) -> Result<(), String> {
     if ctx.eval(&radios).map(|v| v.as_bool() == Some(true)).unwrap_or(false) {
         return Ok(());
     }
-    let btn = ctx
-        .eval(&script(
-            "(()=>{const s=byAria('Pemicu setelan')||byAria('settings');return pt(s)?{found:true,...pt(s)}:{found:false};})()",
-        ))
-        .map_err(|e| format!("flow_settings_failed: {e}"))?;
+    // Chip setelan bisa render belakangan di PC lemah: tunggu
+    // titiknya terbaca sampai +-20 detik sebelum menyerah.
+    let mut btn = serde_json::Value::Null;
+    for _ in 0..25 {
+        btn = ctx
+            .eval(&script(
+                "(()=>{const s=byAria('Pemicu setelan')||byAria('settings');return pt(s)?{found:true,...pt(s)}:{found:false};})()",
+            ))
+            .map_err(|e| format!("flow_settings_failed: {e}"))?;
+        if point(&btn).is_some() {
+            break;
+        }
+        sleep_ms(800);
+    }
     ctx.click_pt(&btn, "tombol setelan", "flow_settings_failed")?;
     if ctx.wait_for(&radios, 8, 400) {
         sleep_ms(400);
