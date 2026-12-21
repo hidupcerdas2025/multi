@@ -635,10 +635,48 @@ fn guard_cookie_bar(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
-    let has_editor = bool_script("!!document.querySelector('div[role=\"textbox\"]')");
-    if ctx.wait_for(&has_editor, 60, 800) {
+    // Editor proyek = URL /project/ DAN chip setelan terlihat.
+    // Homepage Flow baru (2026-12-21) juga punya kotak prompt,
+    // tetapi chip setelannya 0x0, jadi textbox saja tidak cukup
+    // sebagai bukti editor (job mati flow_settings_failed).
+    let has_editor = bool_script(
+        "location.pathname.startsWith('/project/')&&!!pt(byAria('Pemicu setelan'))",
+    );
+    if ctx.wait_for(&has_editor, 15, 800) {
         ctx.log("editor proyek sudah terbuka");
         return Ok(());
+    }
+    // Tur sambutan homepage baru: tombol Skip menutupnya.
+    let skip = ctx
+        .eval(&script(
+            "(()=>{const b=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').trim()==='Skip');return pt(b)?{found:true,...pt(b)}:{found:false};})()",
+        ))
+        .unwrap_or(serde_json::Value::Null);
+    if point(&skip).is_some() {
+        ctx.click_pt(&skip, "Skip tur sambutan Flow", "flow_page_load_failed")?;
+        sleep_ms(900);
+    }
+    // Homepage baru: tab Project lalu tombol Project baru.
+    let tab = ctx
+        .eval(&script(
+            "(()=>{const b=[...document.querySelectorAll('button')].find(e=>{const t=(e.innerText||'').replace(/\\s+/g,' ').trim();return t==='Project'||t.endsWith(' Project');});return pt(b)?{found:true,...pt(b)}:{found:false};})()",
+        ))
+        .unwrap_or(serde_json::Value::Null);
+    if point(&tab).is_some() {
+        ctx.click_pt(&tab, "tab Project homepage Flow", "flow_page_load_failed")?;
+        sleep_ms(1400);
+        let baru = ctx
+            .eval(&script(
+                "(()=>{const b=[...document.querySelectorAll('button')].find(e=>{const t=(e.innerText||'').replace(/\\s+/g,' ').trim();return t.endsWith('Project baru')||t.endsWith('New project');});return pt(b)?{found:true,...pt(b)}:{found:false};})()",
+            ))
+            .unwrap_or(serde_json::Value::Null);
+        if point(&baru).is_some() {
+            ctx.click_pt(&baru, "Project baru", "flow_page_load_failed")?;
+            if ctx.wait_for(&has_editor, 30, 800) {
+                ctx.log("editor terbuka (project baru dari homepage)");
+                return Ok(());
+            }
+        }
     }
     let card = ctx
         .eval(&script(
@@ -659,7 +697,7 @@ fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
         ctx.log("editor terbuka");
         return Ok(());
     }
-    Err("flow_page_load_failed: kotak prompt tidak muncul (akun belum login Google/Flow?)".to_string())
+    Err("flow_page_load_failed: editor proyek tidak terbuka (akun belum login Google/Flow?)".to_string())
 }
 
 /// Deteksi peringatan "aktivitas tidak biasa": pola teks yang
