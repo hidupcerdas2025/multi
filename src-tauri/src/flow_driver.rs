@@ -643,7 +643,11 @@ fn open_editor(ctx: &mut Ctx) -> Result<(), String> {
     // project diulang dalam satu loop sabar, bukan sekali coba:
     // percobaan pertama di Jumonasmen gagal karena tab Project
     // dicari sebelum homepage selesai render.
-    let has_editor = bool_script(
+    // WAJIB script() berprelud, bukan bool_script: pt/byAria ada
+    // di PRELUDE. bool_script tanpa prelud membuat eval error
+    // dan editor tidak pernah terdeteksi walau chip terlihat
+    // (terbukti manual @ Qihanreyus 21 Des malam).
+    let has_editor = script(
         "location.pathname.startsWith('/project/')&&(!!pt(byAria('Pemicu setelan'))||!!pt(byAria('Tambahkan bahan')))",
     );
     let in_project = bool_script("location.pathname.startsWith('/project/')");
